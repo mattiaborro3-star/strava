@@ -1,0 +1,167 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { getIronSession } from 'iron-session';
+import { config, json } from './vercel-config.js';
+
+const scopes = 'read,activity:read_all';
+const sessionTtl = 60 * 60 * 24 * 30;
+const allowedMethods = {
+  '/strava/auth': 'GET', '/strava/callback': 'GET', '/strava/status': 'GET',
+  '/strava/activities': 'GET', '/strava/disconnect': 'POST', '/coach/generate': 'POST'
+};
+
+async function sessionFor(req, res) {
+  return getIronSession(req, res, {
+    cookieName: 'runcoach_session',
+    password: process.env.SESSION_SECRET,
+    ttl: sessionTtl,
+    cookieOptions: { httpOnly: true, secure: true, sameSite: 'lax', path: '/' }
+  });
+}
+function redirect(res, url) {
+  res.statusCode = 302;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Location', url);
+  res.end();
+}
+function query(req, name) {
+  return new URL(req.url || '/', 'https://runcoach.invalid').searchParams.get(name);
+}
+function equal(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  const aa = Buffer.from(a), bb = Buffer.from(b);
+  return aa.length === bb.length && timingSafeEqual(aa, bb);
+}
+function athleteProfile(athlete) {
+  if (!athlete || typeof athlete !== 'object') return null;
+  return { id: athlete.id, firstname: String(athlete.firstname || '').slice(0, 100), lastname: String(athlete.lastname || '').slice(0, 100) };
+}
+function tokenData(data) {
+  if (!data || typeof data.access_token !== 'string' || typeof data.refresh_token !== 'string' || !Number.isFinite(data.expires_at)) throw new Error('Risposta token non valida');
+  return { accessToken: data.access_token, refreshToken: data.refresh_token, expiresAt: data.expires_at };
+}
+async function requestToken(values) {
+  return fetch('https://www.strava.com/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: process.env.STRAVA_CLIENT_ID, client_secret: process.env.STRAVA_CLIENT_SECRET, ...values }),
+    signal: AbortSignal.timeout(15000)
+  });
+}
+export async function handle(path, req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!allowedMethods[path]) return json(res, 404, { error: 'Endpoint API non trovato.' });
+  if (req.method !== allowedMethods[path]) {
+    res.setHeader('Allow', allowedMethods[path]);
+    return json(res, 405, { error: 'Metodo non consentito.' });
+  }
+  const c = config();
+  if (!c.configured) {
+    if (path === '/strava/status') return json(res, 200, { connected: false, athlete: null, configured: false });
+    return json(res, 503, { error: `Configurazione Vercel incompleta: ${[...c.missing, ...c.invalid].join(', ')}.` });
+  }
+  // Il cookie non attraversa domini diversi: usare l'indirizzo di produzione configurato.
+  if (path === '/strava/auth' && req.headers.host !== new URL(c.appOrigin).host) {
+    return json(res, 400, { error: `Apri RunCoach AI su ${c.appOrigin} per collegare Strava.` });
+  }
+  if (req.method === 'POST' && req.headers.origin !== c.appOrigin) {
+    return json(res, 403, { error: 'Origine della richiesta non autorizzata.' });
+  }
+  try {
+    const session = await sessionFor(req, res);
+    if (path === '/strava/auth') {
+      const state = randomBytes(24).toString('hex');
+      session.stravaState = state;
+      session.stravaStateAt = Date.now();
+      await session.save();
+      const url = new URL('https://www.strava.com/oauth/authorize');
+      url.search = new URLSearchParams({
+        client_id: process.env.STRAVA_CLIENT_ID,
+        response_type: 'code', redirect_uri: process.env.STRAVA_REDIRECT_URI,
+        approval_prompt: 'auto', scope: scopes, state
+      }).toString();
+      return json(res, 200, { url: url.toString() });
+    }
+
+    if (path === '/strava/callback') {
+      const code = query(req, 'code'), state = query(req, 'state'), error = query(req, 'error');
+      const validState = equal(state, session.stravaState) && Date.now() - session.stravaStateAt <= 15 * 60 * 1000;
+      delete session.stravaState;
+      delete session.stravaStateAt;
+      if (!validState || error || !code) {
+        await session.save();
+        return redirect(res, `${c.appOrigin}/?strava=error&reason=${validState && error ? 'accesso_negato' : 'state_non_valido'}`);
+      }
+      const accepted = (query(req, 'scope') || '').split(',');
+      if (!accepted.some(scope => ['activity:read', 'activity:read_all'].includes(scope))) {
+        await session.save();
+        return redirect(res, `${c.appOrigin}/?strava=error&reason=permesso_attivita_mancante`);
+      }
+      try {
+        const response = await requestToken({ code, grant_type: 'authorization_code' });
+        if (!response.ok) throw new Error('Scambio token non riuscito');
+        const data = await response.json();
+        session.strava = { ...tokenData(data), athlete: athleteProfile(data.athlete) };
+        await session.save();
+        return redirect(res, `${c.appOrigin}/?strava=connected`);
+      } catch {
+        delete session.strava;
+        await session.save();
+        return redirect(res, `${c.appOrigin}/?strava=error&reason=token_exchange`);
+      }
+    }
+
+    if (path === '/strava/status') {
+      return json(res, 200, { connected: Boolean(session.strava), athlete: session.strava?.athlete || null });
+    }
+    if (path === '/strava/disconnect') {
+      session.destroy();
+      return json(res, 200, { ok: true });
+    }
+    if (path === '/strava/activities') {
+      if (!session.strava) return json(res, 401, { error: 'Account Strava non collegato.' });
+      let auth = session.strava;
+      if (auth.expiresAt * 1000 <= Date.now() + 60000) {
+        const response = await requestToken({ grant_type: 'refresh_token', refresh_token: auth.refreshToken });
+        if (!response.ok) {
+          if ([400, 401, 403].includes(response.status)) {
+            session.destroy();
+            return json(res, 401, { error: 'Sessione Strava scaduta: riconnetti l’account.' });
+          }
+          return json(res, 502, { error: 'Rinnovo Strava temporaneamente non disponibile.' });
+        }
+        auth = { ...auth, ...tokenData(await response.json()) };
+        session.strava = auth;
+        await session.save();
+      }
+      const response = await fetch('https://www.strava.com/api/v3/athlete/activities?per_page=100&page=1', {
+        headers: { Authorization: `Bearer ${auth.accessToken}` }, signal: AbortSignal.timeout(15000)
+      });
+      if ([401, 403].includes(response.status)) {
+        session.destroy();
+        return json(res, 401, { error: 'Autorizzazione Strava non più valida: riconnetti l’account.' });
+      }
+      if (!response.ok) return json(res, response.status, { error: 'Errore API Strava. Riprova più tardi.' });
+      const activities = await response.json();
+      if (!Array.isArray(activities)) return json(res, 502, { error: 'Risposta attività Strava non valida.' });
+      return json(res, 200, { activities, athlete: auth.athlete || null });
+    }
+    if (path === '/coach/generate') {
+      // Non esporre pubblicamente la chiave/budget Gemini agli utenti anonimi.
+      if (!session.strava) return json(res, 401, { error: 'Collega Strava prima di usare l’Allenatore AI online.' });
+      if (!process.env.GEMINI_API_KEY) return json(res, 503, { error: 'Configura GEMINI_API_KEY nelle Environment Variables di Vercel.' });
+      const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+      if (!body || typeof body !== 'object' || !Array.isArray(body.contents) || JSON.stringify(body).length > 50000) {
+        return json(res, 400, { error: 'Richiesta AI non valida o troppo lunga.' });
+      }
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(55000)
+      });
+      if (!response.ok) return json(res, response.status, { error: 'Servizio AI non disponibile. Controlla configurazione e quota.' });
+      return json(res, 200, await response.json());
+    }
+  } catch (error) {
+    console.error('RunCoach API failure:', path, error?.name || 'Error');
+    return json(res, 502, { error: 'Servizio temporaneamente non disponibile. Riprova.' });
+  }
+}
