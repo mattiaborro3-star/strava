@@ -46,6 +46,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   let tokenRequests = 0;
+  let exchangeFailure = null;
   let activityRequests = 0;
   globalThis.fetch = async (url, opts = {}) => {
     const address = String(url);
@@ -54,6 +55,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
       assert.equal(opts.body.get('client_secret'), env.STRAVA_CLIENT_SECRET);
       if (opts.body.get('grant_type') === 'authorization_code') {
         assert.equal(opts.body.get('code'), 'test-code');
+        if (exchangeFailure) return exchangeFailure();
         return Response.json({ access_token: 'old-token', refresh_token: 'refresh-1', expires_at: 1, athlete: { id: 5, firstname: 'Test', lastname: 'Runner', private_field: 'do-not-keep' } });
       }
       assert.equal(opts.body.get('refresh_token'), 'refresh-1');
@@ -86,7 +88,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '2.0.2');
+    assert.equal(JSON.parse(body).version, '2.0.3');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
@@ -135,6 +137,28 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     assert.equal((await get('/api/strava/activities', sessionCookie)).status, 200);
     assert.equal(tokenRequests, 2);
     assert.equal(activityRequests, 2);
+  });
+  await t.test('failed exchanges report safe, precise diagnostics without exposing response secrets', async () => {
+    const cases = [
+      [() => Response.json({message:'Authorization Error', errors:[{resource:'Application',field:'client_secret',code:'invalid'}], secret:'never-leak-value'}, {status:401}), 'credenziali_app_strava_non_valide'],
+      [() => Response.json({errors:[{resource:'Application',field:'code',code:'invalid'}]}, {status:400}), 'codice_autorizzazione_scaduto_o_non_valido'],
+      [() => Response.json({error:'server_error'}, {status:500}), 'servizio_strava_temporaneamente_non_disponibile'],
+      [() => Response.json({access_token:'never-leak-value'}), 'risposta_token_non_valida'],
+      [() => { throw new Error('never-leak-value'); }, 'connessione_token_strava']
+    ];
+    try {
+      process.env.STRAVA_CLIENT_SECRET = '  '+env.STRAVA_CLIENT_SECRET+'\n';
+      for (const [failure, expected] of cases) {
+        exchangeFailure = failure;
+        const start = await get('/api/strava/auth');
+        const url = new URL((await start.json()).url);
+        const result = await get('/api/strava/callback?code=test-code&state='+url.searchParams.get('state')+'&scope=read,activity:read_all', cookie(start));
+        assert.equal(result.status, 302);
+        const redirect = new URL(result.headers.get('location'));
+        assert.equal(redirect.searchParams.get('reason'), expected);
+        assert.ok(!result.headers.get('location').includes('never-leak-value'));
+      }
+    } finally { exchangeFailure = null; process.env.STRAVA_CLIENT_SECRET = env.STRAVA_CLIENT_SECRET; }
   });
   await t.test('AI only for authenticated requests; disconnect clears cookie', async () => {
     assert.equal((await post('/api/coach/generate', sessionCookie)).status, 200);

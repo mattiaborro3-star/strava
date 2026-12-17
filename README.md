@@ -1,6 +1,6 @@
-# RunCoach AI – Strava Sync 2.0.2 (Vercel)
+# RunCoach AI – Strava Sync 2.0.3 (Vercel)
  
-Aggiornamento della release 2.0.1: interfaccia invariata, API con percorsi espliciti, configurazione Vercel inclusa, gestione più chiara degli errori HTTP e test OAuth con Strava simulato. Il backend è nella cartella `api/`, al livello di `package.json`, e condivide il codice in `server/`. Vercel deve compilare il **progetto sorgente**, non la sola cartella `dist`.
+Aggiornamento della release 2.0.2: diagnosi sicura degli errori OAuth, rimozione degli spazi esterni dal Client Secret, interfaccia invariata, API con percorsi espliciti, configurazione Vercel inclusa, gestione più chiara degli errori HTTP e test OAuth con Strava simulato. Il backend è nella cartella `api/`, al livello di `package.json`, e condivide il codice in `server/`. Vercel deve compilare il **progetto sorgente**, non la sola cartella `dist`.
 
 ## Pubblicazione su Vercel
 
@@ -26,7 +26,7 @@ Se una credenziale è stata condivisa, rigenerala prima del deploy. Per creare u
 5. Distribuisci un deployment di produzione dal **nuovo commit**; un Redeploy di un commit precedente non include questa release. Dopo aver modificato le variabili, esegui un nuovo deployment.
 6. Apri https://runcoach-ai-release-20.vercel.app/api/health. Atteso (se tutte le variabili Strava sono valide):
 
-    {"ok":true,"version":"2.0.2","stravaConfigured":true,"missing":[],"invalid":[],"geminiConfigured":false,"platform":"vercel"}
+    {"ok":true,"version":"2.0.3","stravaConfigured":true,"missing":[],"invalid":[],"geminiConfigured":false,"platform":"vercel"}
 
    Se `stravaConfigured` è false, le liste `missing` e `invalid` indicano le variabili da correggere, senza mostrarne il valore. Se è 404, controlla il commit di produzione, la Root Directory e l'elenco Functions del deployment.
 7. Apri l'app sul dominio di produzione e premi **Connetti Strava**.

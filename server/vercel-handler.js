@@ -43,10 +43,22 @@ async function requestToken(values) {
   return fetch('https://www.strava.com/oauth/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: process.env.STRAVA_CLIENT_ID, client_secret: process.env.STRAVA_CLIENT_SECRET, ...values }),
+    body: new URLSearchParams({ client_id: process.env.STRAVA_CLIENT_ID, client_secret: process.env.STRAVA_CLIENT_SECRET.trim(), ...values }),
     signal: AbortSignal.timeout(15000)
   });
 }
+// Only fixed, allowlisted diagnostics leave the server: no raw OAuth response,
+// authorization code, secret or token is ever logged or sent to the browser.
+async function exchangeError(response) {
+  const data = await response.json().catch(() => null);
+  const fields = Array.isArray(data?.errors) ? data.errors.map(e => String(e?.field || '').toLowerCase()) : [];
+  if (fields.includes('client_secret') || fields.includes('client_id') || ['invalid_client', 'unauthorized_client'].includes(data?.error) || response.status === 401) return 'credenziali_app_strava_non_valide';
+  if (fields.includes('code') || ['invalid_grant', 'expired_token'].includes(data?.error)) return 'codice_autorizzazione_scaduto_o_non_valido';
+  if (response.status === 429) return 'limite_richieste_strava';
+  if (response.status >= 500) return 'servizio_strava_temporaneamente_non_disponibile';
+  return `scambio_token_http_${response.status}`;
+}
+
 export async function handle(path, req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (!allowedMethods[path]) return json(res, 404, { error: 'Endpoint API non trovato.' });
@@ -96,17 +108,26 @@ export async function handle(path, req, res) {
         await session.save();
         return redirect(res, `${c.appOrigin}/?strava=error&reason=permesso_attivita_mancante`);
       }
+      let stage = 'connessione_token_strava';
+      let reason;
       try {
         const response = await requestToken({ code, grant_type: 'authorization_code' });
-        if (!response.ok) throw new Error('Scambio token non riuscito');
+        if (!response.ok) {
+          reason = await exchangeError(response);
+          throw new Error('Rejected token exchange');
+        }
+        stage = 'risposta_token_non_valida';
         const data = await response.json();
         session.strava = { ...tokenData(data), athlete: athleteProfile(data.athlete) };
+        stage = 'salvataggio_sessione_non_riuscito';
         await session.save();
         return redirect(res, `${c.appOrigin}/?strava=connected`);
       } catch {
+        reason ||= stage;
+        console.warn('Strava OAuth exchange failed:', reason);
         delete session.strava;
-        await session.save();
-        return redirect(res, `${c.appOrigin}/?strava=error&reason=token_exchange`);
+        try { await session.save(); } catch { session.destroy(); }
+        return redirect(res, `${c.appOrigin}/?strava=error&reason=${encodeURIComponent(reason)}`);
       }
     }
 
