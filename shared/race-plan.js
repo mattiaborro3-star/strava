@@ -1,0 +1,88 @@
+const DAY = 86400000;
+export function localDate(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+}
+function dayNumber(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw new Error('Data gara non valida.');
+  const ms = Date.parse(date+'T00:00:00Z');
+  if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0,10) !== date) throw new Error('Data gara non valida.');
+  return ms/DAY;
+}
+export function daysUntilRace(raceDate, today = localDate()) {
+  return dayNumber(raceDate) - dayNumber(today);
+}
+function dateAt(day) { return new Date(day*DAY).toISOString().slice(0,10); }
+const dayLabel = date => new Intl.DateTimeFormat('it-IT',{weekday:'short',day:'2-digit',month:'2-digit', timeZone:'UTC'}).format(new Date(date+'T00:00:00Z'));
+function raceDistance(distance) {
+  if (/^5K$/i.test(distance)) return 5;
+  if (/^10K$/i.test(distance)) return 10;
+  if (/mezza|^21/i.test(distance)) return 21.1;
+  if (/maratona|^42/i.test(distance)) return 42.2;
+  const match=String(distance || '').match(/(\d+(?:[.,]\d+)?)\s*k(?:m)?/i);
+  return match ? Number(match[1].replace(',','.')) : null;
+}
+export function goalForRace(race, current, today = localDate()) {
+  const days = daysUntilRace(race.date,today);
+  if (days < 0) throw new Error('La gara è già passata.');
+  if (days > 730) throw new Error('Inserisci una gara entro i prossimi due anni.');
+  return { ...current, raceId:race.id, raceName:race.name, raceDate:race.date,
+    targetDistance:race.distance, targetTimeOrPace:race.target || '',
+    planWeeks:Math.max(1,Math.ceil((days+1)/7)) };
+}
+export function buildRacePlan(race, activities, current, today = localDate(), previousPlan = null) {
+  const goal = goalForRace(race,current,today);
+  const start = dayNumber(today), days = daysUntilRace(race.date,today);
+  const recent = [...new Map(activities.filter(a => {
+    const d = Date.parse(a.start_date);
+    return Number.isFinite(d) && d >= (start-28)*DAY && d < (start+1)*DAY && Number(a.distance)>0 && Number(a.moving_time)>0;
+  }).map(a => [String(a.stravaId || a.id),a])).values()];
+  const averageWeeklyKm = recent.reduce((n,a)=>n+Number(a.distance)/1000,0)/4;
+  const recentLongest = Math.max(0,...recent.map(a=>Number(a.distance)/1000));
+  const recentlyActive = recent.some(a=>Date.parse(a.start_date)>=(start-10)*DAY);
+  const weeklyRuns = recentlyActive ? Math.min(3, Math.max(1, Math.round(recent.length/4)), Number(goal.daysPerWeek)||3) : 0;
+  const easyKm = weeklyRuns ? Math.max(0.5, Math.floor(Math.min(averageWeeklyKm/weeklyRuns, recentLongest*0.7, 10)*2)/2) : 0;
+  const distance = raceDistance(race.distance);
+  const longKm=weeklyRuns>=3 && distance>=10 ? Math.floor(Math.min(recentLongest,averageWeeklyKm*0.4)*2)/2 : 0;
+  const regularKm=longKm>easyKm ? Math.floor(Math.min(easyKm,(averageWeeklyKm-longKm)/(weeklyRuns-1))*2)/2 : easyKm;
+  const advice = [];
+  if (days===0) advice.push('Gara oggi: niente allenamento aggiuntivo; partecipa solo se ti senti in condizioni adeguate.');
+  else if (days<=6) advice.push('Mancano pochi giorni: non recuperare la preparazione con sedute intense o lunghi. Priorità al recupero.');
+  else if (days<=14) advice.push('Ultime due settimane: riduci il carico, mantieni solo uscite brevi e facili e arriva riposato.');
+  else advice.push('Costruisci continuità con uscite facili alternate al riposo; rivaluta il piano dopo nuove corse, senza recuperare sedute saltate.');
+  if (!recentlyActive) advice.push('Non ci sono corse recenti sufficienti per stimare un carico affidabile: le sedute sono facoltative e leggere; valuta la preparazione con un professionista prima della gara.');
+  else advice.push(`Storico disponibile: circa ${averageWeeklyKm.toFixed(1)} km/settimana nelle ultime quattro settimane; il programma evita aumenti improvvisi rispetto a questo carico.`);
+  if (distance && (recentLongest < distance*0.5 || (!recentlyActive && distance>=10))) advice.push('La distanza obiettivo è elevata rispetto alle uscite recenti: non è una garanzia di preparazione. Se necessario rivedi il ritmo, la distanza o la partecipazione.');
+  if (/trail/i.test(race.distance)) advice.push('Per un trail, considera il dislivello e il terreno: senza distanza o percorso precisi non viene stimato un ritmo gara.');
+  advice.push('Non forzare in caso di dolore, malessere o affaticamento insolito. Usa scarpe già provate e rispetta i giorni di recupero.');
+  const weeks=[];
+  const completed = new Map((previousPlan?.weeks || []).flatMap(w=>w.workouts || []).map(w=>[w.date,w]));
+  for(let offset=0;offset<=days;offset++){
+    const date=dateAt(start+offset), remaining=days-offset, weekIndex=Math.floor(offset/7);
+    if(!weeks[weekIndex]) weeks.push({weekNumber:weekIndex+1, theme:remaining<=7?'Settimana gara e recupero':remaining<=14?'Scarico pre-gara':'Continuità aerobica',totalKm:0,workouts:[]});
+    let type='Riposo',title='Riposo e recupero',distanceOrDuration='—',targetPace='—',hrZone='—',description='Riposo o mobilità leggera, se ti senti bene.',km=0;
+    if(remaining===0){
+      type='Gara'; title=race.name; distanceOrDuration=race.distance; targetPace=goal.targetTimeOrPace||'Ritmo adeguato alla preparazione'; hrZone='Non prestabilita';
+      description='Giorno gara. Non forzare per raggiungere il tempo obiettivo se non sei preparato o non ti senti bene.'; km=distance||0;
+    } else {
+      const slot = offset%7;
+      const runSlot = [0,2,4].slice(0,weeklyRuns).includes(slot);
+      if (remaining>=2 && runSlot && easyKm>0) {
+        const factor=remaining<=3?0.35:remaining<=7?0.5:remaining<=14?0.75:1;
+        const longDay=remaining>14 && slot===4 && longKm>easyKm;
+        const suggested=longDay?longKm:remaining>14?regularKm:easyKm;
+        km=Math.round(suggested*factor*2)/2 || 0.5;
+        type=longDay?'Lungo':'Lento';title=longDay?'Uscita aerobica abituale':remaining<=7?'Uscita breve facoltativa':'Corsa facile';
+        distanceOrDuration=`Fino a ${km.toLocaleString('it-IT')} km`;targetPace='Conversazionale';hrZone='Facile, senza forzare';
+        description='Solo se recuperato e abituato a correre. Accorcia o salta la seduta in caso di stanchezza.';
+      } else if(!recentlyActive && remaining>2 && slot===2) {
+        type='Lento';title='Movimento leggero facoltativo';distanceOrDuration='Passeggiata breve';targetPace='Comodo';hrZone='Facile';description='Non iniziare un carico di corsa nuovo a ridosso della gara.';
+      }
+    }
+    const previous=completed.get(date);
+    const completedFlag=Boolean(previous?.completed && previous.type===type && previous.title===title);
+    weeks[weekIndex].workouts.push({id:`${race.id}_${date}`,date,day:dayLabel(date),type,title,distanceOrDuration,targetPace,hrZone,description,completed:completedFlag});
+    weeks[weekIndex].totalKm=Math.round((weeks[weekIndex].totalKm+km)*10)/10;
+  }
+  return { source:'automatic',raceId:race.id,raceName:race.name,raceDate:race.date,startDate:today,goal,
+    planTitle:`Preparazione · ${race.name}`,coachAnalysis:advice.join(' '),estimatedRacePace:'Non stimato',weeks };
+}

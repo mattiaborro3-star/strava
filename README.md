@@ -1,6 +1,6 @@
-# RunCoach AI – Strava Sync 2.0.3 (Vercel)
+# RunCoach AI – Strava Sync 2.1.0 (Vercel)
  
-Aggiornamento della release 2.0.2: diagnosi sicura degli errori OAuth, rimozione degli spazi esterni dal Client Secret, interfaccia invariata, API con percorsi espliciti, configurazione Vercel inclusa, gestione più chiara degli errori HTTP e test OAuth con Strava simulato. Il backend è nella cartella `api/`, al livello di `package.json`, e condivide il codice in `server/`. Vercel deve compilare il **progetto sorgente**, non la sola cartella `dist`.
+Release 2.1.0: sincronizzazione scarpe dalle corse Strava e piano gara automatico. Inoltre: diagnosi sicura degli errori OAuth, rimozione degli spazi esterni dal Client Secret, interfaccia invariata, API con percorsi espliciti, configurazione Vercel inclusa, gestione più chiara degli errori HTTP e test OAuth con Strava simulato. Il backend è nella cartella `api/`, al livello di `package.json`, e condivide il codice in `server/`. Vercel deve compilare il **progetto sorgente**, non la sola cartella `dist`.
 
 ## Pubblicazione su Vercel
 
@@ -26,7 +26,7 @@ Se una credenziale è stata condivisa, rigenerala prima del deploy. Per creare u
 5. Distribuisci un deployment di produzione dal **nuovo commit**; un Redeploy di un commit precedente non include questa release. Dopo aver modificato le variabili, esegui un nuovo deployment.
 6. Apri https://runcoach-ai-release-20.vercel.app/api/health. Atteso (se tutte le variabili Strava sono valide):
 
-    {"ok":true,"version":"2.0.3","stravaConfigured":true,"missing":[],"invalid":[],"geminiConfigured":false,"platform":"vercel"}
+    {"ok":true,"version":"2.1.0","stravaConfigured":true,"missing":[],"invalid":[],"geminiConfigured":false,"platform":"vercel"}
 
    Se `stravaConfigured` è false, le liste `missing` e `invalid` indicano le variabili da correggere, senza mostrarne il valore. Se è 404, controlla il commit di produzione, la Root Directory e l'elenco Functions del deployment.
 7. Apri l'app sul dominio di produzione e premi **Connetti Strava**.
@@ -56,3 +56,10 @@ I test HTTP avviano le funzioni esplicite localmente, utilizzano iron-session e 
 - La sincronizzazione importa fino a 100 attività recenti; filtra le corse/TrailRun nel frontend. Al primo sync vengono rimosse le corse dimostrative, mentre importazioni e inserimenti manuali restano salvati.
 - Gare, scarpe, attività e piani restano nel localStorage del browser: non sono sincronizzati su più dispositivi e non sono separati per account. Non utilizzare lo stesso browser/profilo con account diversi se vuoi tenere i dati separati.
 - Le soglie delle scarpe e gli allenamenti sono indicativi; non costituiscono valutazioni mediche.
+
+## Scarpe da Strava e gare automatiche
+
+- Il sincronizzatore delle attività usa anche gli identificativi delle scarpe delle corse (Run, TrailRun, VirtualRun); il server richiede ogni paio una sola volta tramite l'API Gear di Strava. Il totale dei km restituito da Strava comprende lo storico del paio, non solo le ultime 100 attività. In caso di errore, il sync delle corse prosegue: la scarpa mostra un totale parziale oppure l'ultimo totale disponibile, indicati chiaramente.
+- Le scarpe Strava sono identificate per ID, non per modello. I paia manuali rimangono separati; le corse locali associate a una scarpa Strava sono conteggiate a parte. Se la stessa corsa è registrata manualmente e poi sincronizzata da Strava, rimuovere la copia manuale per evitare doppi conteggi. La soglia iniziale di 700 km è una stima generica modificabile, non una durata verificata per modello.
+- Salvare una gara apre immediatamente un piano automatico per ogni giorno fino alla data della competizione. Il generatore locale usa lo storico recente effettivo, rest e tapering prudente; funziona senza chiave Gemini, non invia dati a Gemini e non stima tempi gara non verificabili. Ogni gara conserva il proprio piano, aggiornabile manualmente. Il piano libero Gemini esistente resta separato.
+- Date del piano automatico ed esportazione ICS coincidono con le date effettive. Non è un piano clinico o un programma di progressione specialistico; non garantisce preparazione o risultato.

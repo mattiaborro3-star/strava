@@ -1,3 +1,4 @@
+import { collectStravaGear } from './strava-gear.js';
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import session from 'express-session';
@@ -64,7 +65,9 @@ app.get('/api/strava/activities', async (req, res) => {
     const response = await fetch('https://www.strava.com/api/v3/athlete/activities?per_page=100&page=1', { headers: { Authorization: `Bearer ${token}` } });
     const activities = await response.json();
     if (!response.ok) return res.status(response.status).json({ error: activities.message || 'Errore API Strava.' });
-    res.json({ activities, athlete: req.session.strava.athlete || null });
+    if (!Array.isArray(activities)) return res.status(502).json({error: 'Risposta attività Strava non valida.'});
+    const gearData = await collectStravaGear(activities, token);
+    res.json({ activities, athlete: req.session.strava.athlete || null, ...gearData });
   } catch (e) { res.status(502).json({ error: e.message || 'Errore di sincronizzazione.' }); }
 });
 

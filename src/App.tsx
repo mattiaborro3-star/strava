@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
+import { localDate, daysUntilRace, goalForRace, buildRacePlan } from '../shared/race-plan.js';
 import {
   Activity,
   Calendar,
@@ -290,15 +292,16 @@ export default function App() {
   });
 
   // Stato Generatore Piano AI
-  const [goalConfig, setGoalConfig] = useState({
+  const [goalConfig, setGoalConfig] = useState(() => ({
     targetDistance: '10K',
     targetTimeOrPace: 'Sotto i 42:00 (Passo 4:12 min/km)',
     planWeeks: 4,
     daysPerWeek: 4,
     focus: 'Velocità e soglia anaerobica',
     raceDate: '2027-01-17',
-    maxHr: 190
-  });
+    maxHr: 190,
+    ...JSON.parse(localStorage.getItem('runcoach_goal_config') || '{}')
+  }));
 
   const [trainingPlan, setTrainingPlan] = useState(() => {
     const saved = localStorage.getItem('runcoach_ai_plan');
@@ -314,6 +317,7 @@ export default function App() {
   useEffect(() => { localStorage.setItem('runcoach_activities', JSON.stringify(activities)); }, [activities]);
   useEffect(() => { localStorage.setItem('runcoach_races', JSON.stringify(races)); }, [races]);
   useEffect(() => { localStorage.setItem('runcoach_shoes', JSON.stringify(shoes)); }, [shoes]);
+  useEffect(() => { localStorage.setItem('runcoach_goal_config', JSON.stringify(goalConfig)); }, [goalConfig]);
 
   useEffect(() => {
     localStorage.setItem('runcoach_strava_config', JSON.stringify({ athleteName: stravaConfig.athleteName, lastSync: stravaConfig.lastSync }));
@@ -322,6 +326,7 @@ export default function App() {
   useEffect(() => {
     if (trainingPlan) {
       localStorage.setItem('runcoach_ai_plan', JSON.stringify(trainingPlan));
+      if (trainingPlan.raceId) setRaces(prev => prev.map(race => race.id === trainingPlan.raceId && race.plan !== trainingPlan ? { ...race, plan: trainingPlan } : race));
     }
   }, [trainingPlan]);
 
@@ -372,22 +377,32 @@ export default function App() {
         throw new Error(payload.error || 'Collega prima il tuo account Strava con il pulsante “Connetti Strava”.');
       }
       if (!response.ok) throw new Error(payload.error || 'Errore durante la sincronizzazione Strava.');
-      const runActivities = (payload.activities || []).filter((act) => ['Run', 'TrailRun'].includes(act.sport_type || act.type)).map((act) => ({
+      const runActivities = (payload.activities || []).filter(isRunningActivity).map((act) => ({
         id: `strava_${act.id}`, stravaId: String(act.id), name: act.name, start_date: act.start_date,
         distance: act.distance, moving_time: act.moving_time, total_elevation_gain: Math.round(act.total_elevation_gain || 0),
         average_heartrate: Math.round(act.average_heartrate || 0), max_heartrate: Math.round(act.max_heartrate || 0),
         average_cadence: Math.round(act.average_cadence || 0), type: 'Run', sport_type: act.sport_type,
-        gear_id: act.gear_id || null, workout_type: act.distance > 16000 ? 'Lungo' : act.average_heartrate > 166 ? 'Ripetute' : 'Lento', perceived_exertion: 6
+        gear_id: runningGearId(act), workout_type: act.distance > 16000 ? 'Lungo' : act.average_heartrate > 166 ? 'Ripetute' : 'Lento', perceived_exertion: 6
       }));
       setActivities((prev) => {
         const demoIds = new Set(INITIAL_STRAVA_ACTIVITIES.map(a => a.id));
         // Le uscite dimostrative non devono contaminare le statistiche reali.
         const map = new Map(prev.filter(a => a.stravaId || !demoIds.has(a.id)).map((a) => [String(a.stravaId || a.id).replace(/^strava_/, ''), a]));
-        runActivities.forEach((a) => map.set(String(a.stravaId || a.id), { ...map.get(String(a.stravaId || a.id)), ...a }));
-        return [...map.values()].sort((a,b) => new Date(b.start_date) - new Date(a.start_date));
+        runActivities.forEach((a) => {
+          const key = String(a.stravaId || a.id);
+          const existing = map.get(key);
+          const shoeId = a.gear_id ? stravaShoeId(a.gear_id) : existing?.shoeId?.startsWith('strava-gear_') ? null : existing?.shoeId || null;
+          map.set(key, { ...existing, ...a, shoeId });
+        });
+        return [...map.values()].map(a=>a.stravaId && runningGearId(a) ? {...a,shoeId:stravaShoeId(a.gear_id)} : a).sort((a,b) => new Date(b.start_date) - new Date(a.start_date));
       });
+      const recentIds=new Set(runActivities.map(a=>a.stravaId));
+      const cached=activities.filter(a=>a.stravaId && !recentIds.has(a.stravaId));
+      setShoes(prev => mergeStravaShoes(prev, [...cached,...runActivities], payload.gear || []));
       setStravaConfig((prev) => ({ ...prev, isConnected: true, lastSync: new Date().toISOString(), athleteName: payload.athlete?.firstname ? `${payload.athlete.firstname} ${payload.athlete.lastname || ''}`.trim() : 'Account Strava collegato' }));
-      triggerNotice('success', `Sincronizzate ${runActivities.length} corse da Strava.`);
+      const pairCount = new Set(runActivities.map(a => a.gear_id).filter(Boolean)).size;
+      const unavailable = payload.gearUnavailable?.length || 0;
+      triggerNotice('success', `Sincronizzate ${runActivities.length} corse e ${pairCount} paia da Strava.${unavailable ? ' Alcuni dettagli delle scarpe non sono disponibili: riprova più tardi.' : ''}`);
     } catch (error) {
       triggerNotice('error', error.message || 'Errore durante la sincronizzazione.');
     } finally { setIsSyncing(false); }
@@ -509,7 +524,6 @@ export default function App() {
     };
 
     setActivities((prev) => [created, ...prev]);
-    if (selectedShoeId) setShoes((prev) => prev.map((shoe) => shoe.id === selectedShoeId ? { ...shoe, km: (Number(shoe.km) || 0) + distMeters / 1000 } : shoe));
     setSelectedShoeId('');
     setShowAddModal(false);
     setNewActivity({
@@ -531,15 +545,47 @@ export default function App() {
   };
 
   const assignShoeToActivity = (activity, nextShoeId) => {
-    const km = (Number(activity.distance) || 0) / 1000;
-    if (activity.shoeId === nextShoeId) return;
-    setShoes((prev) => prev.map((shoe) => {
-      let updated = Number(shoe.km) || 0;
-      if (shoe.id === activity.shoeId) updated = Math.max(0, updated - km);
-      if (shoe.id === nextShoeId) updated += km;
-      return { ...shoe, km: Number(updated.toFixed(2)) };
-    }));
-    setActivities((prev) => prev.map((item) => item.id === activity.id ? { ...item, shoeId: nextShoeId || null } : item));
+    if (activity.stravaId && activity.gear_id) {
+      triggerNotice('error', 'Modifica le scarpe della corsa su Strava e poi sincronizza.');
+      return;
+    }
+    setActivities(prev => prev.map(item => item.id === activity.id ? { ...item, shoeId: nextShoeId || null } : item));
+  };
+
+  const realActivities = () => {
+    const demoIds = new Set(INITIAL_STRAVA_ACTIVITIES.map(a => a.id));
+    return activities.filter(a => a.stravaId || !demoIds.has(a.id));
+  };
+
+  const showRacePlan = (race, regenerate = false) => {
+    try {
+      const goal = goalForRace(race, goalConfig);
+      const plan = !regenerate && race.plan ? race.plan : buildRacePlan(race, realActivities(), goal, localDate(), race.plan);
+      setGoalConfig(goal);
+      setTrainingPlan(plan);
+      setPlanError(null);
+      setExpandedWeek(1);
+      setActiveTab('planner');
+      if (regenerate || !race.plan) triggerNotice('success', 'Piano e consigli creati per la gara.');
+    } catch (error) { triggerNotice('error', error.message); }
+  };
+
+  const addRace = e => {
+    e.preventDefault();
+    if (!newRace.name.trim() || !newRace.date) return;
+    try {
+      const race = { ...newRace, name:newRace.name.trim(), id:`race_${Date.now()}` };
+      const goal = goalForRace(race, goalConfig);
+      const plan = buildRacePlan(race, realActivities(), goal);
+      setRaces(prev => [...prev, { ...race, plan }].sort((a,b)=>a.date.localeCompare(b.date)));
+      setGoalConfig(goal);
+      setTrainingPlan(plan);
+      setPlanError(null);
+      setExpandedWeek(1);
+      setActiveTab('planner');
+      setNewRace({ name:'', date:'', distance:'10K', target:'' });
+      triggerNotice('success', 'Gara salvata. Piano e consigli pronti!');
+    } catch (error) { triggerNotice('error', error.message); }
   };
 
   // ==========================================================================
@@ -878,7 +924,7 @@ ${recentSummary}
         if (wo.type.toLowerCase() !== 'riposo') {
           const eventDate = new Date(startDate);
           eventDate.setDate(startDate.getDate() + dayOffset);
-          const dateStr = eventDate.toISOString().split('T')[0].replace(/-/g, '');
+          const dateStr = (wo.date || localDate(eventDate)).replace(/-/g, '');
 
           icsLines.push('BEGIN:VEVENT');
           icsLines.push(`UID:${wo.id}@runcoach.ai`);
@@ -1467,7 +1513,7 @@ ${recentSummary}
                           </span>
                         </div>
                         <h3 className="font-bold text-base sm:text-lg">{act.name}</h3>
-                        {shoes.length > 0 && <div className="mt-1"><select aria-label="Associa scarpe a questa corsa" value={act.shoeId || ''} onChange={(e) => assignShoeToActivity(act, e.target.value)} className={`max-w-xs px-2 py-1 rounded-lg border text-xs ${inputBg}`}><option value="">Associa scarpe utilizzate…</option>{shoes.map((shoe) => <option key={shoe.id} value={shoe.id}>{shoe.brand} {shoe.model}</option>)}</select></div>}
+                        {act.stravaId && act.gear_id ? <div className={`text-xs ${textMuted}`}><span className="text-[#FC4C02] font-semibold">Scarpe Strava:</span> {shoeTitle(shoes.find(s => s.stravaGearId === act.gear_id) || {stravaGearId:act.gear_id})} <span>· modifica su Strava</span></div> : shoes.length > 0 && <div className="mt-1"><select aria-label="Associa scarpe a questa corsa" value={act.shoeId || ''} onChange={(e) => assignShoeToActivity(act, e.target.value)} className={`max-w-xs px-2 py-1 rounded-lg border text-xs ${inputBg}`}><option value="">Associa scarpe utilizzate…</option>{shoes.filter(s=>!act.stravaId || !s.stravaGearId).map((shoe) => <option key={shoe.id} value={shoe.id}>{shoeTitle(shoe)}</option>)}</select>{act.stravaId && <p className={`text-[11px] mt-1 ${textMuted}`}>Nessun paio assegnato su Strava.</p>}</div>}
                       </div>
 
                       {/* Metriche Dettagliate */}
@@ -1548,15 +1594,16 @@ ${recentSummary}
                     <Sparkles className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="font-extrabold text-base">Configura Piano AI</h2>
+                    <h2 className="font-extrabold text-base">{goalConfig.raceId ? 'Obiettivo gara' : 'Configura Piano AI'}</h2>
                     <p className={`text-xs ${textMuted}`}>
-                      Basato sulle tue {activities.length} corse Strava
+                      {goalConfig.raceId ? goalConfig.raceName : `Basato sulle tue ${activities.length} corse`}
                     </p>
                   </div>
                 </div>
 
+                {goalConfig.raceId && <div className={`p-3 rounded-xl border text-sm ${bgSubCard}`}><div className="font-bold">{goalConfig.targetDistance} · {formatDateIT(goalConfig.raceDate+'T12:00:00')}</div><div className={`text-xs mt-1 ${textMuted}`}>{goalConfig.targetTimeOrPace || 'Nessun tempo obiettivo'} · {Math.max(0,daysUntilRace(goalConfig.raceDate))} giorni alla gara</div><button type="button" className="text-xs text-[#FC4C02] font-bold mt-2" onClick={()=>setGoalConfig(p=>({...p,raceId:null,raceName:null}))}>Crea invece un piano libero AI</button></div>}
                 {/* Distanza Target */}
-                <div>
+                {!goalConfig.raceId && <><div>
                   <label className="block text-xs font-bold mb-1.5">Distanza Gara Obiettivo</label>
                   <div className="grid grid-cols-3 gap-2">
                     {['5K', '10K', '21K (Mezza)', '42K (Maratona)', 'Trail 25K'].map((dist) => (
@@ -1592,20 +1639,22 @@ ${recentSummary}
                   />
                 </div>
 
+                <div><label className="block text-xs font-bold mb-1.5">Data gara</label><input type="date" min={localDate()} value={goalConfig.raceDate} onChange={e=>setGoalConfig({...goalConfig,raceDate:e.target.value,raceId:null,raceName:null})} className={`w-full px-3 py-2 rounded-xl border text-sm ${inputBg}`}/></div>
+                </>}
                 {/* Durata Piano & Giorni a settimana */}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold mb-1.5">Durata Piano</label>
                     <select
                       value={goalConfig.planWeeks}
+                      disabled={Boolean(goalConfig.raceId)}
                       onChange={(e) =>
                         setGoalConfig({ ...goalConfig, planWeeks: Number(e.target.value) })
                       }
                       className={`w-full px-3 py-2.5 rounded-xl border text-sm outline-none ${inputBg}`}
                     >
-                      <option value={4}>4 Settimane</option>
-                      <option value={8}>8 Settimane</option>
-                      <option value={12}>12 Settimane</option>
+                      <option value={goalConfig.planWeeks}>{goalConfig.planWeeks} settimane{goalConfig.raceId?' fino alla gara':''}</option>
+                      {[4,8,12].filter(n=>n!==goalConfig.planWeeks).map(n=><option key={n} value={n}>{n} settimane</option>)}
                     </select>
                   </div>
 
@@ -1627,7 +1676,7 @@ ${recentSummary}
                 </div>
 
                 {/* Focus Specifico */}
-                <div>
+                {!goalConfig.raceId && <><div>
                   <label className="block text-xs font-bold mb-1.5">Focus Allenamento</label>
                   <select
                     value={goalConfig.focus}
@@ -1664,9 +1713,10 @@ ${recentSummary}
                   />
                 </div>
 
+                </>}
                 {/* Bottone Genera con AI */}
                 <button
-                  onClick={() => generateAITrainingPlan()}
+                  onClick={() => { const race=races.find(r=>r.id===goalConfig.raceId); if(race) showRacePlan(race,true); else generateAITrainingPlan(); }}
                   disabled={isGeneratingPlan}
                   className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#FC4C02] to-[#ff6f31] hover:opacity-95 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#FC4C02]/25 transition disabled:opacity-60"
                 >
@@ -1678,14 +1728,14 @@ ${recentSummary}
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4" />
-                      Genera Tabella con Gemini AI
+                      {goalConfig.raceId ? 'Aggiorna piano gara' : 'Genera Tabella con Gemini AI'}
                     </>
                   )}
                 </button>
               </div>
 
               {/* Adattamento Rapido Fatica / Imprevisti */}
-              {trainingPlan && (
+              {trainingPlan && trainingPlan.source!=='automatic' && (
                 <div className={`p-5 rounded-2xl border ${bgCard} space-y-3`}>
                   <h3 className="font-bold text-sm flex items-center gap-2">
                     <Sliders className="w-4 h-4 text-[#FC4C02]" />
@@ -1781,10 +1831,10 @@ ${recentSummary}
                       <div>
                         <div className="flex items-center gap-2 mb-1">
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FC4C02]/15 text-[#FC4C02]">
-                            PIANO PERSONALIZZATO AI
+                            {trainingPlan.source==='automatic'?'PIANO AUTOMATICO GARA':'PIANO PERSONALIZZATO AI'}
                           </span>
                           <span className={`text-xs font-semibold ${textMuted}`}>
-                            Passo Gara Stimato: {trainingPlan.estimatedRacePace}
+                            {trainingPlan.source==='automatic' ? `${formatDateIT(trainingPlan.startDate+'T12:00:00')} – ${formatDateIT(trainingPlan.raceDate+'T12:00:00')}` : `Passo Gara Stimato: ${trainingPlan.estimatedRacePace}`}
                           </span>
                         </div>
                         <h2 className="text-xl sm:text-2xl font-extrabold">
@@ -1813,7 +1863,7 @@ ${recentSummary}
                     {/* Analisi del Coach AI */}
                     <div className={`p-4 rounded-xl border text-xs sm:text-sm leading-relaxed ${bgSubCard}`}>
                       <span className="font-bold text-[#FC4C02] block mb-1">
-                        Analisi del Coach AI sui tuoi dati Strava:
+                        {trainingPlan.source==='automatic'?'Consigli per la preparazione (piano automatico)':'Analisi del Coach AI sui tuoi dati Strava:'}
                       </span>
                       {trainingPlan.coachAnalysis}
                     </div>
@@ -1868,7 +1918,7 @@ ${recentSummary}
                             </div>
 
                             <div className="flex items-center gap-2">
-                              <button
+                              {trainingPlan.source!=='automatic' && <button
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   generateAITrainingPlan(null, week.weekNumber);
@@ -1881,7 +1931,7 @@ ${recentSummary}
                                   className={`w-3.5 h-3.5 ${isRegenThis ? 'animate-spin' : ''}`}
                                 />
                                 <span className="hidden sm:inline">Rigenera</span>
-                              </button>
+                              </button>}
                               {isOpen ? (
                                 <ChevronDown className="w-5 h-5 opacity-60" />
                               ) : (
@@ -1997,26 +2047,39 @@ ${recentSummary}
           <div className="max-w-5xl mx-auto space-y-5">
             <div className={`p-6 rounded-2xl border ${bgCard}`}>
               <h2 className="text-xl font-extrabold">Gare obiettivo</h2>
-              <p className={`text-sm mt-1 ${textMuted}`}>Aggiungi una gara reale: il piano AI userà la data e il tempo effettivamente disponibile.</p>
-              <form className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-5" onSubmit={(e) => { e.preventDefault(); if (!newRace.name || !newRace.date) return; const race = { ...newRace, id: `race_${Date.now()}` }; setRaces((prev) => [...prev, race].sort((a,b) => a.date.localeCompare(b.date))); setGoalConfig((prev) => ({ ...prev, targetDistance: race.distance, targetTimeOrPace: race.target || prev.targetTimeOrPace, raceDate: race.date })); setNewRace({ name: '', date: '', distance: '10K', target: '' }); triggerNotice('success', 'Gara aggiunta e impostata come obiettivo del piano AI.'); }}>
+              <p className={`text-sm mt-1 ${textMuted}`}>Inserisci la gara: appena la salvi, RunCoach crea un piano giornaliero e consigli fino alla data prevista, anche senza Gemini.</p>
+              <form className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-5" onSubmit={addRace}>
                 <input required value={newRace.name} onChange={(e) => setNewRace({...newRace,name:e.target.value})} placeholder="Nome gara" className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
-                <input required type="date" value={newRace.date} onChange={(e) => setNewRace({...newRace,date:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
+                <input required type="date" min={localDate()} value={newRace.date} onChange={(e) => setNewRace({...newRace,date:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
                 <select value={newRace.distance} onChange={(e) => setNewRace({...newRace,distance:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`}><option>5K</option><option>10K</option><option>Mezza maratona</option><option>Maratona</option><option>Trail</option></select>
                 <input value={newRace.target} onChange={(e) => setNewRace({...newRace,target:e.target.value})} placeholder="Obiettivo tempo (facoltativo)" className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
-                <button className="md:col-span-4 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi gara e imposta obiettivo</button>
+                <button className="md:col-span-4 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi gara e crea piano</button>
               </form>
             </div>
-            <div className="grid gap-3">{races.length === 0 ? <div className={`p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna gara inserita. Aggiungi la tua prossima competizione qui sopra.</div> : races.map((race) => { const days = Math.ceil((new Date(`${race.date}T12:00:00`) - new Date()) / 86400000); return <div key={race.id} className={`p-5 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}><div><div className="font-bold text-lg">{race.name}</div><div className={`text-xs ${textMuted}`}>{new Date(`${race.date}T12:00:00`).toLocaleDateString('it-IT')} · {race.distance} {race.target ? `· ${race.target}` : ''}</div><div className="text-sm text-[#FC4C02] font-semibold mt-1">{days > 0 ? `${days} giorni alla gara` : days === 0 ? 'Gara oggi' : `Gara disputata da ${Math.abs(days)} giorni`}</div></div><div className="flex gap-2"><button onClick={() => {setGoalConfig((p) => ({...p,targetDistance:race.distance,targetTimeOrPace:race.target || p.targetTimeOrPace,raceDate:race.date}));setActiveTab('planner');}} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold">Crea piano</button><button onClick={() => setRaces((p) => p.filter((x) => x.id !== race.id))} className="px-3 py-2 rounded-lg border text-xs">Rimuovi</button></div></div>; })}</div>
+            <div className="grid gap-3">{races.length === 0 ? <div className={`p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna gara inserita. Aggiungi la tua prossima competizione qui sopra.</div> : races.map((race) => { const days = daysUntilRace(race.date); return <div key={race.id} className={`p-5 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}><div><div className="font-bold text-lg">{race.name}</div><div className={`text-xs ${textMuted}`}>{new Date(`${race.date}T12:00:00`).toLocaleDateString('it-IT')} · {race.distance} {race.target ? `· ${race.target}` : ''}</div><div className="text-sm text-[#FC4C02] font-semibold mt-1">{days > 0 ? `${days} giorni alla gara` : days === 0 ? 'Gara oggi' : `Gara disputata da ${Math.abs(days)} giorni`}</div></div><div className="flex gap-2"><button onClick={()=>showRacePlan(race)} disabled={days<0} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold">{race.plan?'Apri piano':'Crea piano'}</button>{race.plan && days>=0 && <button onClick={()=>showRacePlan(race,true)} className="px-3 py-2 rounded-lg border text-xs">Aggiorna piano</button>}<button onClick={() => {setRaces(p=>p.filter(x=>x.id!==race.id));if(goalConfig.raceId===race.id)setGoalConfig(p=>({...p,raceId:null,raceName:null}));}} className="px-3 py-2 rounded-lg border text-xs">Rimuovi</button></div></div>; })}</div>
           </div>
         )}
 
         {activeTab === 'shoes' && (
           <div className="max-w-5xl mx-auto space-y-5">
-            <div className={`p-6 rounded-2xl border ${bgCard}`}><h2 className="text-xl font-extrabold">Le mie scarpe</h2><p className={`text-sm mt-1 ${textMuted}`}>Monitora i chilometri di ogni paio. Le durate sono stime personalizzabili, non soglie universali.</p>
+            <div className={`p-6 rounded-2xl border ${bgCard}`}><div className="flex flex-wrap justify-between items-center gap-3"><div><h2 className="text-xl font-extrabold">Le mie scarpe</h2><p className={`text-sm mt-1 ${textMuted}`}>Sincronizza le scarpe associate alle corse Strava e aggiungi eventuali paia manuali.</p></div><button disabled={isSyncing} onClick={stravaConfig.isConnected ? handleSyncStrava : connectStrava} className="px-4 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold flex items-center gap-2 disabled:opacity-60"><RefreshCw className={`w-4 h-4 ${isSyncing?'animate-spin':''}`}/>{isSyncing?'Sincronizzazione…':stravaConfig.isConnected?'Sincronizza da Strava':'Connetti Strava'}</button></div><p className={`text-xs mt-2 ${textMuted}`}>I km Strava includono lo storico completo del paio quando disponibile. Le soglie di sostituzione sono indicative e modificabili.</p><h3 className="font-bold text-sm mt-5">Aggiungi manualmente</h3>
               <form className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mt-5" onSubmit={(e) => {e.preventDefault(); const shoe={...newShoe,id:`shoe_${Date.now()}`,km:Number(newShoe.initialKm)||0};setShoes((p)=>[...p,shoe]);setNewShoe({brand:'',model:'',firstUse:new Date().toISOString().slice(0,10),initialKm:'0',lifespanKm:'700'});triggerNotice('success','Paio di scarpe aggiunto.');}}>
                 <input required value={newShoe.brand} onChange={(e)=>setNewShoe({...newShoe,brand:e.target.value})} placeholder="Marca" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input required value={newShoe.model} onChange={(e)=>setNewShoe({...newShoe,model:e.target.value})} placeholder="Modello" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="date" value={newShoe.firstUse} onChange={(e)=>setNewShoe({...newShoe,firstUse:e.target.value})} className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="number" min="0" value={newShoe.initialKm} onChange={(e)=>setNewShoe({...newShoe,initialKm:e.target.value})} placeholder="Km già percorsi" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="number" min="100" value={newShoe.lifespanKm} onChange={(e)=>setNewShoe({...newShoe,lifespanKm:e.target.value})} placeholder="Durata stimata km" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><button className="sm:col-span-2 lg:col-span-5 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi paio</button>
               </form></div>
-            <div className="grid md:grid-cols-2 gap-3">{shoes.length===0 ? <div className={`md:col-span-2 p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Non hai ancora registrato scarpe.</div> : shoes.map((shoe)=>{const pct=Math.min(100,Math.round((shoe.km/Math.max(1,Number(shoe.lifespanKm)))*100));return <div key={shoe.id} className={`p-5 rounded-2xl border ${bgCard}`}><div className="flex justify-between gap-3"><div><div className="font-bold text-lg">{shoe.brand} {shoe.model}</div><div className={`text-xs ${textMuted}`}>In uso dal {new Date(`${shoe.firstUse}T12:00:00`).toLocaleDateString('it-IT')}</div></div><button onClick={()=>setShoes((p)=>p.filter((x)=>x.id!==shoe.id))} className="text-xs text-red-400">Rimuovi</button></div><div className="flex justify-between mt-5 text-sm"><b>{shoe.km.toFixed(1)} km</b><span className={textMuted}>Stima {shoe.lifespanKm} km · {pct}%</span></div><div className="h-2.5 rounded-full bg-slate-700/40 mt-2 overflow-hidden"><div className="h-full rounded-full" style={{width:`${pct}%`,background:pct>=90?'#ef4444':pct>=75?'#f59e0b':'#FC4C02'}}/></div><p className={`text-xs mt-2 ${pct>=90?'text-red-400':pct>=75?'text-amber-400':textMuted}`}>{pct>=100?'Durata stimata raggiunta: valuta sostituzione.':pct>=90?'Usura elevata: valuta un nuovo paio.':pct>=75?'Hai superato il 75% della durata stimata.':'Usura sotto il 75% della stima.'}</p></div>})}</div>
+            <div className="grid md:grid-cols-2 gap-3">{shoes.length===0 ? <div className={`md:col-span-2 p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna scarpa registrata. Sincronizza Strava dopo aver associato le scarpe alle tue corse.</div> : shoes.map(shoe=>{
+              const mileage=shoeMileage(shoe,activities);
+              const limit=Math.max(100,Number(shoe.lifespanKm)||700);
+              const pct=Math.min(100,Math.round(mileage.totalKm/limit*100));
+              return <div key={shoe.id} className={`p-5 rounded-2xl border ${bgCard}`}>
+                <div className="flex justify-between gap-3"><div><div className="font-bold text-lg">{shoeTitle(shoe)}</div>
+                  {shoe.stravaGearId ? <><div className="text-xs font-semibold text-[#FC4C02]">Sincronizzata da Strava</div>{shoe.stravaName && shoe.stravaName!==shoeTitle(shoe) && <div className={`text-xs ${textMuted}`}>{shoe.stravaName}</div>}<div className={`text-xs ${textMuted}`}>{shoe.firstObserved ? 'Prima corsa importata: '+formatDateIT(shoe.firstObserved+'T12:00:00') : 'Data primo utilizzo non disponibile'}</div></> : <div className={`text-xs ${textMuted}`}>In uso dal {shoe.firstUse ? formatDateIT(shoe.firstUse+'T12:00:00') : '—'}</div>}
+                </div>{!shoe.stravaGearId && <button onClick={()=>{setShoes(p=>p.filter(x=>x.id!==shoe.id));setActivities(p=>p.map(a=>a.shoeId===shoe.id?{...a,shoeId:null}:a));}} className="text-xs text-red-400">Rimuovi</button>}</div>
+                <div className="flex justify-between mt-5 text-sm"><b>{mileage.totalKm.toFixed(1)} km</b><span className={textMuted}>Stima {limit} km · {pct}%</span></div>
+                <div className="h-2.5 rounded-full bg-slate-700/40 mt-2 overflow-hidden"><div className="h-full rounded-full" style={{width:`${pct}%`,background:pct>=90?'#ef4444':pct>=75?'#f59e0b':'#FC4C02'}}/></div>
+                {shoe.stravaGearId && <div className={`text-xs mt-2 ${shoe.stravaStale?'text-amber-400':textMuted}`}>{mileage.partial?'Solo corse importate: totale Strava non disponibile.':`Totale Strava: ${mileage.stravaKm.toFixed(1)} km${shoe.stravaStale?' (ultimo dato disponibile)':''}`}{mileage.localKm>0?` · +${mileage.localKm.toFixed(1)} km registrati solo qui`:''}</div>}
+                <p className={`text-xs mt-2 ${pct>=90?'text-red-400':pct>=75?'text-amber-400':textMuted}`}>{pct>=100?'Durata stimata raggiunta: valuta sostituzione.':pct>=90?'Usura elevata: valuta un nuovo paio.':pct>=75?'Hai superato il 75% della durata stimata.':'Usura sotto il 75% della stima.'}</p>
+                <label className={`flex items-center justify-between gap-2 text-xs mt-3 ${textMuted}`}><span>Durata stimata (km)</span><input aria-label={`Durata stimata ${shoeTitle(shoe)}`} type="number" min="100" step="50" defaultValue={limit} key={limit} onBlur={e=>{const km=Number(e.target.value);if(Number.isFinite(km)&&km>=100)setShoes(p=>p.map(x=>x.id===shoe.id?{...x,lifespanKm:km}:x));else e.target.value=String(limit);}} className={`w-24 rounded-lg border px-2 py-1.5 text-sm ${inputBg}`}/></label>
+              </div>})}</div>
           </div>
         )}
 
@@ -2150,7 +2213,7 @@ ${recentSummary}
                 </div>
               </div>
 
-              {shoes.length > 0 && <div><label className="block text-xs font-bold mb-1">Scarpe utilizzate</label><select value={selectedShoeId} onChange={(e) => setSelectedShoeId(e.target.value)} className={`w-full px-3 py-2 rounded-xl border text-sm ${inputBg}`}><option value="">Seleziona un paio (facoltativo)</option>{shoes.map((shoe) => <option key={shoe.id} value={shoe.id}>{shoe.brand} {shoe.model}</option>)}</select></div>}
+              {shoes.length > 0 && <div><label className="block text-xs font-bold mb-1">Scarpe utilizzate</label><select value={selectedShoeId} onChange={(e) => setSelectedShoeId(e.target.value)} className={`w-full px-3 py-2 rounded-xl border text-sm ${inputBg}`}><option value="">Seleziona un paio (facoltativo)</option>{shoes.map((shoe) => <option key={shoe.id} value={shoe.id}>{shoeTitle(shoe)}</option>)}</select></div>}
               <div className="flex justify-end gap-2 pt-3">
                 <button
                   type="button"

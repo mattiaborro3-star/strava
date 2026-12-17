@@ -1,3 +1,4 @@
+import { collectStravaGear } from './strava-gear.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getIronSession } from 'iron-session';
 import { config, json } from './vercel-config.js';
@@ -164,7 +165,8 @@ export async function handle(path, req, res) {
       if (!response.ok) return json(res, response.status, { error: 'Errore API Strava. Riprova più tardi.' });
       const activities = await response.json();
       if (!Array.isArray(activities)) return json(res, 502, { error: 'Risposta attività Strava non valida.' });
-      return json(res, 200, { activities, athlete: auth.athlete || null });
+      const gearData = await collectStravaGear(activities, auth.accessToken);
+      return json(res, 200, { activities, athlete: auth.athlete || null, ...gearData });
     }
     if (path === '/coach/generate') {
       // Non esporre pubblicamente la chiave/budget Gemini agli utenti anonimi.

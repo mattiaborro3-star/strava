@@ -64,8 +64,9 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     if (address.startsWith('https://www.strava.com/api/v3/athlete/activities')) {
       activityRequests++;
       assert.equal(opts.headers.Authorization, 'Bearer new-token');
-      return Response.json([{ id: 9, type: 'Run', distance: 5000 }]);
+      return Response.json([{ id: 9, type: 'Run', distance: 5000, gear_id: 'g42' }]);
     }
+    if(address==='https://www.strava.com/api/v3/gear/g42') { assert.equal(opts.headers.Authorization,'Bearer new-token'); return Response.json({id:'g42',brand_name:'Example',model_name:'Runner',distance:202000}); }
     if (address.startsWith('https://generativelanguage.googleapis.com/')) return Response.json({ candidates: [] });
     throw new Error('Unexpected upstream request');
   };
@@ -88,7 +89,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '2.0.3');
+    assert.equal(JSON.parse(body).version, '2.1.0');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
@@ -131,7 +132,9 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
   await t.test('refresh token is persisted and subsequent sync does not refresh again', async () => {
     const r = await get('/api/strava/activities', sessionCookie);
     assert.equal(r.status, 200);
-    assert.equal((await r.json()).activities[0].distance, 5000);
+    const synced = await r.json();
+    assert.equal(synced.activities[0].distance,5000);
+    assert.equal(synced.gear[0].distanceKm,202);
     sessionCookie = cookie(r);
     assert.ok(sessionCookie);
     assert.equal((await get('/api/strava/activities', sessionCookie)).status, 200);
