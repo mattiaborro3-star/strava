@@ -13,6 +13,40 @@ export function daysUntilRace(raceDate, today = localDate()) {
 }
 function dateAt(day) { return new Date(day*DAY).toISOString().slice(0,10); }
 const dayLabel = date => new Intl.DateTimeFormat('it-IT',{weekday:'short',day:'2-digit',month:'2-digit', timeZone:'UTC'}).format(new Date(date+'T00:00:00Z'));
+// Date-only calendar arithmetic avoids timezone and daylight-saving shifts.
+export function dateAfter(days, today = localDate()) {
+  return dateAt(dayNumber(today) + days);
+}
+export function preparationWindow(endDate, today = localDate()) {
+  const remainingDays = daysUntilRace(endDate, today);
+  if (remainingDays < 0) throw new Error('La data di fine preparazione è già passata.');
+  if (remainingDays > 730) throw new Error('Seleziona una data entro i prossimi due anni.');
+  const calendarDays = remainingDays + 1;
+  return { startDate: today, endDate, remainingDays, calendarDays,
+    weeks: Math.ceil(calendarDays / 7), fullWeeks: Math.floor(calendarDays / 7), extraDays: calendarDays % 7 };
+}
+export function datedWeeks(window, specificWeek = null) {
+  const weeks = Array.from({length:window.weeks}, (_,i) => ({
+    weekNumber:i+1,
+    dates:Array.from({length:Math.min(7,window.calendarDays-i*7)}, (_,j)=>dateAfter(i*7+j,window.startDate))
+  }));
+  if (specificWeek === null) return weeks;
+  const selected = weeks.find(w=>w.weekNumber===specificWeek);
+  if (!selected) throw new Error('Settimana non presente nel periodo selezionato.');
+  return [selected];
+}
+export function assignPlanDates(plan, expectedWeeks) {
+  // A malformed AI response must not silently produce a shorter or longer plan.
+  const invalid = () => { throw new Error('Il piano AI non copre esattamente il periodo selezionato. Riprova a generarlo.'); };
+  if (!Array.isArray(plan?.weeks) || plan.weeks.length !== expectedWeeks.length) invalid();
+  return { ...plan, weeks:expectedWeeks.map(expected=>{
+    const week=plan.weeks.find(w=>w.weekNumber===expected.weekNumber);
+    if (!Array.isArray(week?.workouts) || week.workouts.length!==expected.dates.length) invalid();
+    return {...week, workouts:expected.dates.map((date,i)=>({
+      ...week.workouts[i], id:'ai_'+date, day:dayLabel(date), date, completed:false
+    }))};
+  }) };
+}
 function raceDistance(distance) {
   if (/^5K$/i.test(distance)) return 5;
   if (/^10K$/i.test(distance)) return 10;

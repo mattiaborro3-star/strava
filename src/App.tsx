@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
-import { localDate, daysUntilRace, goalForRace, buildRacePlan } from '../shared/race-plan.js';
+import { localDate, daysUntilRace, goalForRace, buildRacePlan, dateAfter, preparationWindow, datedWeeks, assignPlanDates } from '../shared/race-plan.js';
 import {
   Activity,
   Calendar,
@@ -295,13 +295,15 @@ export default function App() {
   const [goalConfig, setGoalConfig] = useState(() => ({
     targetDistance: '10K',
     targetTimeOrPace: 'Sotto i 42:00 (Passo 4:12 min/km)',
-    planWeeks: 4,
     daysPerWeek: 4,
     focus: 'Velocità e soglia anaerobica',
-    raceDate: '2027-01-17',
+    raceDate: dateAfter(28),
     maxHr: 190,
     ...JSON.parse(localStorage.getItem('runcoach_goal_config') || '{}')
   }));
+
+  let preparation = null;
+  try { preparation = preparationWindow(goalConfig.raceDate); } catch { /* Invalid/expired date: require selection. */ }
 
   const [trainingPlan, setTrainingPlan] = useState(() => {
     const saved = localStorage.getItem('runcoach_ai_plan');
@@ -694,7 +696,17 @@ export default function App() {
     setPlanError(null);
 
     try {
-      if (specificWeekToRegen === null && goalConfig.raceDate && new Date(`${goalConfig.raceDate}T23:59:59`) < new Date()) throw new Error('La data della gara è già passata. Seleziona una gara futura per generare il piano.');
+      const regenerating = specificWeekToRegen !== null;
+      if (regenerating && (!trainingPlan?.startDate || !trainingPlan?.raceDate)) {
+        throw new Error('Rigenera prima il piano completo per associarlo a date di calendario.');
+      }
+      const planGoal = regenerating ? (trainingPlan.goal || goalConfig) : goalConfig;
+      const window = regenerating
+        ? preparationWindow(trainingPlan.raceDate, trainingPlan.startDate)
+        : preparationWindow(goalConfig.raceDate);
+      const schedule = datedWeeks(window, specificWeekToRegen);
+      if (regenerating && schedule[0].dates.at(-1) < localDate()) throw new Error('Questa settimana è già terminata.');
+
       // Sintesi dello storico Strava per il prompt
       const recentSummary = analytics.sorted
         .slice(0, 8)
@@ -713,13 +725,15 @@ Analizza i dati reali delle ultime corse Strava dell'atleta e crea una tabella d
 Rispondi ESCLUSIVAMENTE in italiano con dati strutturati secondo lo schema JSON richiesto.`;
 
       let userPrompt = `Dati Atleta e Obiettivo:
-- Distanza Gara Target: ${goalConfig.targetDistance}
-- Obiettivo Tempo/Passo: ${goalConfig.targetTimeOrPace}
-- Data gara: ${goalConfig.raceDate} (oggi: ${new Date().toISOString().slice(0,10)}; giorni residui: ${Math.max(0, Math.ceil((new Date(`${goalConfig.raceDate}T12:00:00`) - new Date()) / 86400000))})
-- Durata piano: ${Math.max(1, Math.ceil(Math.max(1, new Date(`${goalConfig.raceDate}T12:00:00`) - new Date()) / 604800000))} settimane effettive fino alla gara
-- Giorni di allenamento a settimana: ${goalConfig.daysPerWeek} (gli altri giorni devono essere inseriti come "Riposo")
-- Focus specifico: ${goalConfig.focus}
-- FC Massima stimata: ${goalConfig.maxHr} bpm
+- Distanza Gara Target: ${planGoal.targetDistance}
+- Obiettivo Tempo/Passo: ${planGoal.targetTimeOrPace}
+- Periodo di preparazione inclusivo: dal ${window.startDate} al ${window.endDate}
+- Durata piano: ${window.calendarDays} giorni di calendario, in ${window.weeks} blocchi settimanali (l'ultimo può essere parziale).
+- Restituisci SOLO questi blocchi e, in ogni blocco, ESATTAMENTE una voce workouts per ciascuna delle date elencate, in ordine cronologico, riposo incluso. Non aggiungere giorni fuori periodo. Date obbligatorie:
+${schedule.map(w=>`Settimana ${w.weekNumber}: ${w.dates.join(', ')}`).join('\n')}
+- Giorni di allenamento a settimana: ${planGoal.daysPerWeek} (gli altri giorni devono essere inseriti come "Riposo")
+- Focus specifico: ${planGoal.focus}
+- FC Massima stimata: ${planGoal.maxHr} bpm
 - Volume recente (ultime 4 uscite): ${analytics.last4RunsKm} km | Passo medio storico: ${analytics.avgPaceFormatted} min/km | ACWR attuale: ${analytics.acwr}
 
 Storico ultime corse da Strava:
@@ -799,17 +813,7 @@ ${recentSummary}
         throw new Error('Risposta vuota dal modello Gemini.');
       }
 
-      const parsedPlan = JSON.parse(rawText);
-
-      // Aggiunge flag completed: false a ogni workout se non presente
-      parsedPlan.weeks = parsedPlan.weeks.map((w) => ({
-        ...w,
-        workouts: w.workouts.map((wo, idx) => ({
-          ...wo,
-          id: wo.id || `w${w.weekNumber}_d${idx}_${Date.now()}`,
-          completed: false
-        }))
-      }));
+      const parsedPlan = assignPlanDates(JSON.parse(rawText), schedule);
 
       if (specificWeekToRegen !== null && trainingPlan) {
         const updatedWeeks = trainingPlan.weeks.map((w) =>
@@ -820,7 +824,7 @@ ${recentSummary}
         setTrainingPlan({ ...trainingPlan, weeks: updatedWeeks });
         triggerNotice('success', `Settimana ${specificWeekToRegen} rigenerata con successo!`);
       } else {
-        setTrainingPlan(parsedPlan);
+        setTrainingPlan({...parsedPlan, source:'ai', startDate:window.startDate, raceDate:window.endDate, goal:{...planGoal}});
         setExpandedWeek(1);
         triggerNotice(
           'success',
@@ -1601,7 +1605,7 @@ ${recentSummary}
                   </div>
                 </div>
 
-                {goalConfig.raceId && <div className={`p-3 rounded-xl border text-sm ${bgSubCard}`}><div className="font-bold">{goalConfig.targetDistance} · {formatDateIT(goalConfig.raceDate+'T12:00:00')}</div><div className={`text-xs mt-1 ${textMuted}`}>{goalConfig.targetTimeOrPace || 'Nessun tempo obiettivo'} · {Math.max(0,daysUntilRace(goalConfig.raceDate))} giorni alla gara</div><button type="button" className="text-xs text-[#FC4C02] font-bold mt-2" onClick={()=>setGoalConfig(p=>({...p,raceId:null,raceName:null}))}>Crea invece un piano libero AI</button></div>}
+                {goalConfig.raceId && <div className={`p-3 rounded-xl border text-sm ${bgSubCard}`}><div className="font-bold">{goalConfig.targetDistance} · {formatDateIT(goalConfig.raceDate+'T12:00:00')}</div><div className={`text-xs mt-1 ${textMuted}`}>{goalConfig.targetTimeOrPace || 'Nessun tempo obiettivo'} · {preparation?.remainingDays ?? 0} giorni alla gara</div><button type="button" className="text-xs text-[#FC4C02] font-bold mt-2" onClick={()=>setGoalConfig(p=>({...p,raceId:null,raceName:null}))}>Crea invece un piano libero AI</button></div>}
                 {/* Distanza Target */}
                 {!goalConfig.raceId && <><div>
                   <label className="block text-xs font-bold mb-1.5">Distanza Gara Obiettivo</label>
@@ -1639,25 +1643,23 @@ ${recentSummary}
                   />
                 </div>
 
-                <div><label className="block text-xs font-bold mb-1.5">Data gara</label><input type="date" min={localDate()} value={goalConfig.raceDate} onChange={e=>setGoalConfig({...goalConfig,raceDate:e.target.value,raceId:null,raceName:null})} className={`w-full px-3 py-2 rounded-xl border text-sm ${inputBg}`}/></div>
+                <div>
+                  <label htmlFor="plan-end-date" className="block text-xs font-bold mb-1.5">Data fine preparazione</label>
+                  <input id="plan-end-date" type="date" min={localDate()} max={dateAfter(730)} required value={goalConfig.raceDate} onChange={e=>setGoalConfig(p=>({...p,raceDate:e.target.value,raceId:null,raceName:null}))} className={`w-full px-3 py-2.5 rounded-xl border text-sm ${inputBg}`}/>
+                </div>
                 </>}
-                {/* Durata Piano & Giorni a settimana */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold mb-1.5">Durata Piano</label>
-                    <select
-                      value={goalConfig.planWeeks}
-                      disabled={Boolean(goalConfig.raceId)}
-                      onChange={(e) =>
-                        setGoalConfig({ ...goalConfig, planWeeks: Number(e.target.value) })
-                      }
-                      className={`w-full px-3 py-2.5 rounded-xl border text-sm outline-none ${inputBg}`}
-                    >
-                      <option value={goalConfig.planWeeks}>{goalConfig.planWeeks} settimane{goalConfig.raceId?' fino alla gara':''}</option>
-                      {[4,8,12].filter(n=>n!==goalConfig.planWeeks).map(n=><option key={n} value={n}>{n} settimane</option>)}
-                    </select>
-                  </div>
-
+                <div className={`p-3 rounded-xl border ${bgSubCard}`} aria-live="polite">
+                  {preparation ? <>
+                    <div className="text-sm font-bold text-[#FC4C02]">{preparation.calendarDays} {preparation.calendarDays===1?'giorno':'giorni'} di piano</div>
+                    <div className={`text-xs mt-1 ${textMuted}`}>
+                      Dal {formatDateIT(preparation.startDate+'T12:00:00')} al {formatDateIT(preparation.endDate+'T12:00:00')} inclusi
+                      {preparation.fullWeeks>0 && ` · ${preparation.fullWeeks} ${preparation.fullWeeks===1?'settimana':'settimane'}`}
+                      {preparation.fullWeeks>0 && preparation.extraDays>0 && ` + ${preparation.extraDays} ${preparation.extraDays===1?'giorno':'giorni'}`}
+                    </div>
+                  </> : <div className="text-xs text-red-400">Seleziona una data valida da oggi ai prossimi due anni.</div>}
+                </div>
+                {/* Frequenza settimanale */}
+                <div>
                   <div>
                     <label className="block text-xs font-bold mb-1.5">Uscite / Settimana</label>
                     <select
@@ -1717,7 +1719,7 @@ ${recentSummary}
                 {/* Bottone Genera con AI */}
                 <button
                   onClick={() => { const race=races.find(r=>r.id===goalConfig.raceId); if(race) showRacePlan(race,true); else generateAITrainingPlan(); }}
-                  disabled={isGeneratingPlan}
+                  disabled={isGeneratingPlan || !preparation}
                   className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#FC4C02] to-[#ff6f31] hover:opacity-95 active:scale-[0.99] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#FC4C02]/25 transition disabled:opacity-60"
                 >
                   {isGeneratingPlan ? (
@@ -1798,8 +1800,9 @@ ${recentSummary}
                     programma su misura.
                   </p>
                   <button
-                    onClick={() => generateAITrainingPlan()}
-                    className="px-6 py-3 rounded-xl bg-[#FC4C02] hover:bg-[#e34402] text-white font-bold text-sm flex items-center gap-2 shadow-md"
+                    onClick={() => { const race=races.find(r=>r.id===goalConfig.raceId); if(race) showRacePlan(race,true); else generateAITrainingPlan(); }}
+                    disabled={!preparation}
+                    className="disabled:opacity-60 px-6 py-3 rounded-xl bg-[#FC4C02] hover:bg-[#e34402] text-white font-bold text-sm flex items-center gap-2 shadow-md"
                   >
                     <Sparkles className="w-4 h-4" />
                     Crea il mio primo Piano AI
@@ -1834,12 +1837,13 @@ ${recentSummary}
                             {trainingPlan.source==='automatic'?'PIANO AUTOMATICO GARA':'PIANO PERSONALIZZATO AI'}
                           </span>
                           <span className={`text-xs font-semibold ${textMuted}`}>
-                            {trainingPlan.source==='automatic' ? `${formatDateIT(trainingPlan.startDate+'T12:00:00')} – ${formatDateIT(trainingPlan.raceDate+'T12:00:00')}` : `Passo Gara Stimato: ${trainingPlan.estimatedRacePace}`}
+                            {trainingPlan.startDate && trainingPlan.raceDate ? `${formatDateIT(trainingPlan.startDate+'T12:00:00')} – ${formatDateIT(trainingPlan.raceDate+'T12:00:00')}` : `Passo Gara Stimato: ${trainingPlan.estimatedRacePace}`}
                           </span>
                         </div>
                         <h2 className="text-xl sm:text-2xl font-extrabold">
                           {trainingPlan.planTitle}
                         </h2>
+                        {trainingPlan.source!=='automatic' && trainingPlan.startDate && <p className={`text-xs mt-1 ${textMuted}`}>Passo gara stimato: {trainingPlan.estimatedRacePace}</p>}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
