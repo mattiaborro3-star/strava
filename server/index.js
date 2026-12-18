@@ -1,5 +1,6 @@
 import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
+import { collectStravaRunTotals } from './strava-stats.js';
 import { randomBytes } from 'node:crypto';
 import express from 'express';
 import session from 'express-session';
@@ -67,8 +68,8 @@ app.get('/api/strava/activities', async (req, res) => {
     const activities = await response.json();
     if (!response.ok) return res.status(response.status).json({ error: activities.message || 'Errore API Strava.' });
     if (!Array.isArray(activities)) return res.status(502).json({error: 'Risposta attività Strava non valida.'});
-    const gearData = await collectStravaGear(activities, token);
-    res.json({ activities, athlete: req.session.strava.athlete || null, ...gearData });
+    const [gearData,totals] = await Promise.all([collectStravaGear(activities,token),collectStravaRunTotals(athleteKey(req.session.strava?.athlete),token)]);
+    res.json({ activities, athlete: req.session.strava.athlete || null, ...gearData, ...totals });
   } catch (e) { res.status(502).json({ error: e.message || 'Errore di sincronizzazione.' }); }
 });
 
@@ -98,7 +99,7 @@ app.post('/api/account/delete',async(req,res)=>{
   catch(error){const d=databaseDiagnostic(error);return res.status(502).json({error:d.message+' ('+d.code+')',code:d.code});}
 });
 app.post('/api/coach/generate',(_req,res)=>res.status(410).json({error:'Gemini disabilitato. Usa il piano automatico.'}));
-app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.1.0',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
+app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.1.1',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
 app.listen(PORT, () => console.log(`RunCoach API server in ascolto su http://localhost:${PORT}`));
 
 function cryptoRandom() { return randomBytes(24).toString('hex'); }

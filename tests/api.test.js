@@ -53,6 +53,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
   let exchangeFailure = null;
   let athleteId=5;
   let activityRequests = 0;
+  let statsFailure=false;const queriedStats=[];
   globalThis.fetch = async (url, opts = {}) => {
     const address = String(url);
     if (address === 'https://www.strava.com/oauth/token') {
@@ -70,6 +71,11 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
       activityRequests++;
       assert.equal(opts.headers.Authorization, 'Bearer new-token');
       return Response.json([{ id: 9, type: 'Run', distance: 5000, gear_id: 'g42' }]);
+    }
+    if (address.match(/^https:\/\/www\.strava\.com\/api\/v3\/athletes\/\d+\/stats$/)) {
+      queriedStats.push(address.split('/').at(-2));
+      assert.equal(opts.headers.Authorization,'Bearer new-token');
+      return statsFailure?Response.json({}, {status:403}):Response.json({recent_run_totals:{count:7,distance:52000,moving_time:15000,elevation_gain:320,private_extra:'excluded'},recent_ride_totals:{count:99}});
     }
     if(address==='https://www.strava.com/api/v3/gear/g42') { assert.equal(opts.headers.Authorization,'Bearer new-token'); return Response.json({id:'g42',brand_name:'Example',model_name:'Runner',distance:202000}); }
     if (address.startsWith('https://generativelanguage.googleapis.com/')) return Response.json({ candidates: [] });
@@ -94,7 +100,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '3.1.0');
+    assert.equal(JSON.parse(body).version, '3.1.1');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
@@ -140,11 +146,22 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const synced = await r.json();
     assert.equal(synced.activities[0].distance,5000);
     assert.equal(synced.gear[0].distanceKm,202);
+    assert.deepEqual(synced.runTotals,{recent_run_totals:{count:7,distance:52000,moving_time:15000,elevation_gain:320}});
+    assert.equal(synced.runTotalsUnavailable,false);assert.deepEqual(queriedStats,['5']);
     sessionCookie = cookie(r);
     assert.ok(sessionCookie);
     assert.equal((await get('/api/strava/activities', sessionCookie)).status, 200);
     assert.equal(tokenRequests, 2);
     assert.equal(activityRequests, 2);
+  });
+  await t.test('stats are session-bound and denial does not break activity sync',async()=>{
+    statsFailure=true;
+    const r=await get('/api/strava/activities?athleteId=999',sessionCookie);
+    assert.equal(r.status,200);const data=await r.json();assert.equal(data.activities[0].distance,5000);
+    assert.equal(data.runTotals,null);assert.equal(data.runTotalsUnavailable,true);assert.equal(queriedStats.at(-1),'5');
+    const wrong=await request('/api/strava/activities',{headers:{cookie:sessionCookie,'x-runcoach-account':'999'}});
+    assert.equal(wrong.status,409);
+    statsFailure=false;
   });
   await t.test('failed exchanges report safe, precise diagnostics without exposing response secrets', async () => {
     const cases = [

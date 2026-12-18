@@ -8,7 +8,7 @@ export default function health(req, res) {
   const c = config();
   return json(res, 200, {
     ok: true,
-    version: '3.1.0',
+    version: '3.1.1',
     stravaConfigured: c.configured,
     missing: c.missing,
     invalid: c.invalid,

@@ -1,5 +1,6 @@
 import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
+import { collectStravaRunTotals } from './strava-stats.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getIronSession } from 'iron-session';
 import { config, json } from './vercel-config.js';
@@ -187,9 +188,9 @@ export async function handle(path, req, res, services = {}) {
       if (!response.ok) return json(res, response.status, { error: 'Errore API Strava. Riprova più tardi.' });
       const activities = await response.json();
       if (!Array.isArray(activities)) return json(res, 502, { error: 'Risposta attività Strava non valida.' });
-      const gearData = await collectStravaGear(activities, auth.accessToken);
+      const [gearData,totals] = await Promise.all([collectStravaGear(activities,auth.accessToken),collectStravaRunTotals(id,auth.accessToken)]);
       const displayActivities=activities.map(a=>Object.fromEntries(['id','name','start_date','distance','moving_time','average_speed','total_elevation_gain','average_heartrate','max_heartrate','average_cadence','type','sport_type','gear_id'].map(k=>[k,a[k]])));
-      return json(res, 200, { activities:displayActivities, athlete: auth.athlete || null, ...gearData });
+      return json(res, 200, { activities:displayActivities, athlete: auth.athlete || null, ...gearData, ...totals });
     }
     if (path === '/coach/generate') {
       if (!id) return json(res,401,{error:'Accedi con Strava.'});

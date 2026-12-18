@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import StravaDashboard from './StravaDashboard';
+import {readMetric} from '../shared/strava-display.js';
 import { cleanAccountState, isIndependentActivity, isDeviceActivity, isManualShoe, legacyState, clearLegacy } from '../shared/account-state.js';
 import { importDeviceFile, mergeIndependentImports } from '../shared/device-import.js';
 import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
@@ -180,6 +182,9 @@ function AccountDashboard({account,onSessionLost}) {
 
   // Stato Attività Strava
   const [activities,setActivities]=useState(initial.activities||[]);
+  const [runTotals,setRunTotals]=useState(null);
+  const [runTotalsUnavailable,setRunTotalsUnavailable]=useState(false);
+  const [showIndependent,setShowIndependent]=useState(false);
   const [activityFilter,setActivityFilter]=useState('all');
   const [importing,setImporting]=useState(false);
   const [importFeedback,setImportFeedback]=useState('');
@@ -322,11 +327,12 @@ function AccountDashboard({account,onSessionLost}) {
       if(String(payload.athlete?.id)!==accountId)throw new Error('Account cambiato. Ricarica la pagina.');
       const runActivities = (payload.activities || []).filter(isRunningActivity).map((act) => ({
         id: `strava_${act.id}`, stravaId: String(act.id), name: act.name, start_date: act.start_date,
-        distance: act.distance, moving_time: act.moving_time, average_speed:act.average_speed, total_elevation_gain: Math.round(act.total_elevation_gain || 0),
-        average_heartrate: Math.round(act.average_heartrate || 0), max_heartrate: Math.round(act.max_heartrate || 0),
-        average_cadence: Math.round(act.average_cadence || 0), type: 'Run', sport_type: act.sport_type,
-        gear_id: runningGearId(act), workout_type: 'Corsa Strava', perceived_exertion: 6
+        distance: act.distance, moving_time: act.moving_time, average_speed:act.average_speed, total_elevation_gain: readMetric(act.total_elevation_gain),
+        average_heartrate: readMetric(act.average_heartrate), max_heartrate: readMetric(act.max_heartrate),
+        average_cadence: readMetric(act.average_cadence), type: 'Run', sport_type: act.sport_type,
+        gear_id: runningGearId(act), workout_type: 'Corsa Strava'
       }));
+      setRunTotals(payload.runTotals||null);setRunTotalsUnavailable(Boolean(payload.runTotalsUnavailable));
       setActivities(prev=>[...prev.filter(isIndependentActivity),...runActivities.map(a=>({...a,shoeId:a.gear_id?stravaShoeId(a.gear_id):null}))].sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)));
       setShoes(prev=>mergeStravaShoes(prev.filter(isManualShoe),runActivities,payload.gear||[]));
       setStravaConfig((prev) => ({ ...prev, isConnected: true, lastSync: new Date().toISOString(), athleteName: payload.athlete?.firstname ? `${payload.athlete.firstname} ${payload.athlete.lastname || ''}`.trim() : 'Account Strava collegato' }));
@@ -916,11 +922,9 @@ function AccountDashboard({account,onSessionLost}) {
               </div>
             </div>
 
-            <section className={`p-5 rounded-2xl border ${bgCard} space-y-4`}>
-              <div className="flex flex-wrap justify-between items-center gap-3"><div><h2 className="text-lg font-extrabold">Le tue ultime corse</h2><p className={`text-xs mt-1 ${textMuted}`}>Attività Strava · dati originali visibili solo a te</p></div><button onClick={()=>{setActivityFilter('strava');setActiveTab('activities')}} className="text-sm font-bold text-[#FC4C02] flex items-center gap-1">Tutte le attività <ChevronRight className="w-4 h-4"/></button></div>
-              {syncError&&<p role="alert" className="text-sm text-red-400">{syncError}</p>}
-              {activities.some(a=>a.stravaId)?<div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">{activities.filter(a=>a.stravaId).sort((a,b)=>Date.parse(b.start_date)-Date.parse(a.start_date)).slice(0,3).map(a=><div key={a.id} className={`rounded-xl border p-4 ${bgSubCard}`}><div className="flex items-center justify-between gap-2"><span className={`text-xs ${textMuted}`}>{formatDateIT(a.start_date)}</span><span className="text-[11px] font-bold text-[#FC4C02]">Strava</span></div><h3 className="font-bold mt-2 truncate" title={a.name}>{a.name}</h3><div className="grid grid-cols-2 gap-3 mt-4"><div><p className={`text-xs ${textMuted}`}>Distanza</p><p className="text-2xl font-extrabold">{Number.isFinite(a.distance)?(a.distance/1000).toFixed(2):'—'} <span className="text-sm">km</span></p></div><div><p className={`text-xs ${textMuted}`}>Tempo</p><p className="font-bold mt-1">{a.moving_time?formatDuration(a.moving_time):'—'}</p></div><div><p className={`text-xs ${textMuted}`}>FC media</p><p className="font-bold">{a.average_heartrate||'—'} bpm</p></div><div><p className={`text-xs ${textMuted}`}>Dislivello</p><p className="font-bold">{a.total_elevation_gain??'—'} m</p></div></div><a href={`https://www.strava.com/activities/${encodeURIComponent(a.stravaId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-[#FC4C02] mt-4">Vedi su Strava <ExternalLink className="w-3 h-3"/></a></div>)}</div>:<p className={`text-sm ${textMuted}`}>{isSyncing?'Caricamento delle corse Strava…':syncError?'Sincronizzazione non riuscita.':'Nessuna corsa Strava disponibile.'}</p>}
-            </section>
+            <StravaDashboard activities={activities} runTotals={runTotals} runTotalsUnavailable={runTotalsUnavailable} isSyncing={isSyncing} syncError={syncError} darkMode={darkMode} bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted} onActivities={()=>{setActivityFilter('strava');setActiveTab('activities')}}/>
+            <button type="button" aria-expanded={showIndependent} onClick={()=>setShowIndependent(v=>!v)} className={`w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left ${bgCard}`}><div><h2 className="font-bold text-sm">Statistiche indipendenti e carico di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>Opzionali · solo dati manuali o file del dispositivo</p></div><ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${showIndependent?'rotate-180':''}`}/></button>
+            {showIndependent&&<>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div><h2 className="text-lg font-extrabold">Statistiche di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>{analytics.sorted.length} corse indipendenti · dati manuali e file del dispositivo, esclusi i dati Strava</p></div>
               <button onClick={()=>{setActiveTab('activities');setActivityFilter('independent')}} className="px-4 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold flex items-center gap-2"><Upload className="w-4 h-4"/> Importa dal dispositivo</button>
@@ -1186,6 +1190,7 @@ function AccountDashboard({account,onSessionLost}) {
                 </ResponsiveContainer>
               </div>
             </div>
+            </>}
             </>}
           </div>
         )}
