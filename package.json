@@ -1,7 +1,7 @@
 {
   "name": "runcoach-ai-strava",
   "private": true,
-  "version": "3.1.1",
+  "version": "3.1.2",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"node server/index.js\" \"vite --host 0.0.0.0\"",

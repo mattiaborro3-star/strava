@@ -52,7 +52,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
   let tokenRequests = 0;
   let exchangeFailure = null;
   let athleteId=5;
-  let activityRequests = 0;
+  let activityRequests = 0;const queriedActivityURLs=[];
   let statsFailure=false;const queriedStats=[];
   globalThis.fetch = async (url, opts = {}) => {
     const address = String(url);
@@ -68,7 +68,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
       return Response.json({ access_token: 'new-token', refresh_token: 'refresh-2', expires_at: Math.floor(Date.now()/1000)+3600 });
     }
     if (address.startsWith('https://www.strava.com/api/v3/athlete/activities')) {
-      activityRequests++;
+      activityRequests++;queriedActivityURLs.push(address);
       assert.equal(opts.headers.Authorization, 'Bearer new-token');
       return Response.json([{ id: 9, type: 'Run', distance: 5000, gear_id: 'g42' }]);
     }
@@ -100,7 +100,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '3.1.1');
+    assert.equal(JSON.parse(body).version, '3.1.2');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
@@ -162,6 +162,20 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const wrong=await request('/api/strava/activities',{headers:{cookie:sessionCookie,'x-runcoach-account':'999'}});
     assert.equal(wrong.status,409);
     statsFailure=false;
+  });
+  await t.test('custom date range is validated and forwards only one activity page, without extra stats requests',async()=>{
+    const initialStats=queriedStats.length,initialActivity=activityRequests;
+    const after='1704067199',before='1706745600';
+    const result=await request('/api/strava/activities?after='+after+'&before='+before,{headers:{cookie:sessionCookie,'x-runcoach-account':'5'}});
+    assert.equal(result.status,200);const data=await result.json();assert.equal(data.activities[0].distance,5000);
+    assert.equal(data.gear,undefined);assert.equal(data.runTotals,undefined);assert.equal(data.pageLimited,false);
+    const query=new URL(queriedActivityURLs.at(-1)).searchParams;
+    assert.equal(query.get('after'),after);assert.equal(query.get('before'),before);assert.equal(query.get('per_page'),'100');assert.equal(query.get('page'),'1');
+    assert.equal(queriedStats.length,initialStats);assert.equal(activityRequests,initialActivity+1);
+    assert.equal((await get('/api/strava/activities?after='+after,sessionCookie)).status,400);
+    assert.equal((await get('/api/strava/activities?after=abc&before='+before,sessionCookie)).status,400);
+    assert.equal((await get('/api/strava/activities?after='+before+'&before='+after,sessionCookie)).status,400);
+    assert.equal(activityRequests,initialActivity+1);
   });
   await t.test('failed exchanges report safe, precise diagnostics without exposing response secrets', async () => {
     const cases = [

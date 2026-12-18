@@ -1,6 +1,7 @@
 import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
 import { collectStravaRunTotals } from './strava-stats.js';
+import {activityQuery,displayActivities} from './strava-range.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getIronSession } from 'iron-session';
 import { config, json } from './vercel-config.js';
@@ -164,6 +165,8 @@ export async function handle(path, req, res, services = {}) {
     }
     if (path === '/strava/activities') {
       if (!session.strava) return json(res, 401, { error: 'Account Strava non collegato.' });
+      const requested=activityQuery(query(req,'after'),query(req,'before'));
+      if(!requested)return json(res,400,{error:'Intervallo date non valido.'});
       let auth = session.strava;
       if (auth.expiresAt * 1000 <= Date.now() + 60000) {
         const response = await requestToken({ grant_type: 'refresh_token', refresh_token: auth.refreshToken });
@@ -178,7 +181,7 @@ export async function handle(path, req, res, services = {}) {
         session.strava = auth;
         await session.save();
       }
-      const response = await fetch('https://www.strava.com/api/v3/athlete/activities?per_page=100&page=1', {
+      const response = await fetch('https://www.strava.com/api/v3/athlete/activities?'+requested.params.toString(), {
         headers: { Authorization: `Bearer ${auth.accessToken}` }, signal: AbortSignal.timeout(15000)
       });
       if ([401, 403].includes(response.status)) {
@@ -188,9 +191,10 @@ export async function handle(path, req, res, services = {}) {
       if (!response.ok) return json(res, response.status, { error: 'Errore API Strava. Riprova più tardi.' });
       const activities = await response.json();
       if (!Array.isArray(activities)) return json(res, 502, { error: 'Risposta attività Strava non valida.' });
+      const pageLimited=activities.length>=100;
+      if(requested.rangeOnly)return json(res,200,{activities:displayActivities(activities),athlete:auth.athlete||null,pageLimited});
       const [gearData,totals] = await Promise.all([collectStravaGear(activities,auth.accessToken),collectStravaRunTotals(id,auth.accessToken)]);
-      const displayActivities=activities.map(a=>Object.fromEntries(['id','name','start_date','distance','moving_time','average_speed','total_elevation_gain','average_heartrate','max_heartrate','average_cadence','type','sport_type','gear_id'].map(k=>[k,a[k]])));
-      return json(res, 200, { activities:displayActivities, athlete: auth.athlete || null, ...gearData, ...totals });
+      return json(res,200,{activities:displayActivities(activities),athlete:auth.athlete||null,pageLimited,...gearData,...totals});
     }
     if (path === '/coach/generate') {
       if (!id) return json(res,401,{error:'Accedi con Strava.'});

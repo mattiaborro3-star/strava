@@ -184,6 +184,7 @@ function AccountDashboard({account,onSessionLost}) {
   const [activities,setActivities]=useState(initial.activities||[]);
   const [runTotals,setRunTotals]=useState(null);
   const [runTotalsUnavailable,setRunTotalsUnavailable]=useState(false);
+  const [pageLimited,setPageLimited]=useState(false);
   const [showIndependent,setShowIndependent]=useState(false);
   const [activityFilter,setActivityFilter]=useState('all');
   const [importing,setImporting]=useState(false);
@@ -332,7 +333,7 @@ function AccountDashboard({account,onSessionLost}) {
         average_cadence: readMetric(act.average_cadence), type: 'Run', sport_type: act.sport_type,
         gear_id: runningGearId(act), workout_type: 'Corsa Strava'
       }));
-      setRunTotals(payload.runTotals||null);setRunTotalsUnavailable(Boolean(payload.runTotalsUnavailable));
+      setRunTotals(payload.runTotals||null);setRunTotalsUnavailable(Boolean(payload.runTotalsUnavailable));setPageLimited(Boolean(payload.pageLimited));
       setActivities(prev=>[...prev.filter(isIndependentActivity),...runActivities.map(a=>({...a,shoeId:a.gear_id?stravaShoeId(a.gear_id):null}))].sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)));
       setShoes(prev=>mergeStravaShoes(prev.filter(isManualShoe),runActivities,payload.gear||[]));
       setStravaConfig((prev) => ({ ...prev, isConnected: true, lastSync: new Date().toISOString(), athleteName: payload.athlete?.firstname ? `${payload.athlete.firstname} ${payload.athlete.lastname || ''}`.trim() : 'Account Strava collegato' }));
@@ -922,7 +923,7 @@ function AccountDashboard({account,onSessionLost}) {
               </div>
             </div>
 
-            <StravaDashboard activities={activities} runTotals={runTotals} runTotalsUnavailable={runTotalsUnavailable} isSyncing={isSyncing} syncError={syncError} darkMode={darkMode} bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted} onActivities={()=>{setActivityFilter('strava');setActiveTab('activities')}}/>
+            <StravaDashboard accountId={accountId} lastSync={stravaConfig.lastSync} pageLimited={pageLimited} activities={activities} runTotals={runTotals} runTotalsUnavailable={runTotalsUnavailable} isSyncing={isSyncing} syncError={syncError} darkMode={darkMode} bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted} onActivities={()=>{setActivityFilter('strava');setActiveTab('activities')}}/>
             <button type="button" aria-expanded={showIndependent} onClick={()=>setShowIndependent(v=>!v)} className={`w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left ${bgCard}`}><div><h2 className="font-bold text-sm">Statistiche indipendenti e carico di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>Opzionali · solo dati manuali o file del dispositivo</p></div><ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${showIndependent?'rotate-180':''}`}/></button>
             {showIndependent&&<>
             <div className="flex flex-wrap items-center justify-between gap-3">

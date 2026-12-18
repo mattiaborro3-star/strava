@@ -1,4 +1,4 @@
-# RunCoach AI 3.1.1 – candidato beta multiutente
+# RunCoach AI 3.1.2 – candidato beta multiutente
 La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
 ## Configurazione (Supabase)
@@ -7,11 +7,16 @@ La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve 
 3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
 4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
 5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse indipendenti; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse indipendenti (manuali e file originali del dispositivo), mai sulle API Strava.
-6. Dopo il merge in produzione, verificare /api/health (version 3.1.1; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+6. Dopo il merge in produzione, verificare /api/health (version 3.1.2; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
 7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
 ## Migrazione 2.1
 La vecchia app salvava dati nel browser senza un identificativo atleta verificato. Se il nome della sessione corrisponde a quello del vecchio browser e il profilo cloud è vuoto, viene offerta un'importazione esplicita, limitata a gare, attività manuali e scarpe manuali. I vecchi piani derivati da Strava/Gemini e i dati importati da Strava non vengono migrati: risincronizzare e rigenerare. Non cancellare i dati locali prima della verifica della migrazione. Le attività Strava sono visibili nella sessione; la soglia scarpe Strava modificata localmente non persiste tra sessioni. L'importazione/esportazione JSON comprende solo attività indipendenti.
+
+## Novità 3.1.2
+- Passo medio di periodo espresso dal riepilogo ufficiale Strava (tempo in movimento / distanza). Non vengono aggregate le singole attività. La FC media del periodo non è fornita dal riepilogo e viene indicata come non disponibile; la FC delle singole corse rimane nei grafici.
+- Periodo personalizzato con due date e applicazione esplicita, richiesta di pagina limitata a 100 attività nell'intervallo. I preset filtrano i grafici sulle attività già caricate; eventuali totali non disponibili non vengono sostituiti dall'ultima corsa. Il periodo personalizzato non dispone di totali ufficiali. Il filtro mantiene i dati Strava nella sola sessione, senza persisterli né inviarli a modelli AI.
+- Le date sono inclusive nel fuso del browser; gli intervalli troppo estesi possono richiedere selezioni più brevi, senza accodare un archivio.
 
 ## Novità 3.1.1
 - La dashboard mostra immediatamente le corse sincronizzate, con grafici per singola attività (distanza, passo visualizzato dalla velocità media API, FC media, dislivello). Nessuna somma, media tra attività o indice di carico è calcolato usando dati Strava.
@@ -43,4 +48,4 @@ npm run build
 I test HTTP usano due account simulati e il test PostgreSQL via PGlite verifica la policy RLS e la concorrenza. Nessun test necessita credenziali reali. Lo sviluppo locale richiede un database separato di test e variabili .env proprie. Per Windows, npm run dev; il backend Express non è destinato alla produzione. Non pubblicare la beta finché la migrazione SQL e i test reali non sono completati.
 
 ### Diagnosi connessione
-Se il profilo non si carica, la 3.1.1 mostra un codice DB_* sanitizzato. DB_AUTH: password del ruolo tecnico; DB_TENANT: host e username; DB_SCHEMA/DB_PERMISSION: migrazione; DB_TLS: scaricare il certificato CA ufficiale dal progetto Supabase e configurarlo in DATABASE_CA_CERT su Vercel. Il runtime verifica sempre il certificato TLS. Non pubblicare credenziali o stringhe complete.
+Se il profilo non si carica, la 3.1.2 mostra un codice DB_* sanitizzato. DB_AUTH: password del ruolo tecnico; DB_TENANT: host e username; DB_SCHEMA/DB_PERMISSION: migrazione; DB_TLS: scaricare il certificato CA ufficiale dal progetto Supabase e configurarlo in DATABASE_CA_CERT su Vercel. Il runtime verifica sempre il certificato TLS. Non pubblicare credenziali o stringhe complete.

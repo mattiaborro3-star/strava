@@ -36,3 +36,29 @@ test('official stats request is bounded, validates identity, and fails safely',a
  assert.deepEqual(await collectStravaRunTotals('123','token',async()=>Response.json({}, {status:403})),{runTotals:null,runTotalsUnavailable:true});
  assert.deepEqual(await collectStravaRunTotals('../../wrong','token',()=>{throw Error('must not fetch')}),{runTotals:null,runTotalsUnavailable:true});
 });
+
+import {officialPeriodPace,officialPeriodRange,dateRangeBounds,filterActivitiesInRange} from '../shared/strava-display.js';
+import {activityQuery} from '../server/strava-range.js';
+test('period pace uses official distance and moving time, not latest run or averages of averages',()=>{
+ assert.equal(paceLabel(officialPeriodPace({distance:50000,moving_time:15000})),'5:00');
+ assert.equal(paceLabel(officialPeriodPace({distance:10000,moving_time:2700})),'4:30');
+ for(const total of [null,{}, {distance:0,moving_time:100},{distance:5000,moving_time:null},{distance:5000,moving_time:0}])assert.equal(officialPeriodPace(total),null);
+});
+test('preset and custom range dates are inclusive, reject invalid dates, and filter without modifying activities',()=>{
+ const now=new Date(2026,11,18,12);
+ assert.deepEqual(officialPeriodRange('recent_run_totals',now),{from:'2026-11-21',to:'2026-12-18'});
+ assert.deepEqual(officialPeriodRange('ytd_run_totals',now),{from:'2026-01-01',to:'2026-12-18'});
+ assert.equal(officialPeriodRange('all_run_totals',now),null);
+ const range={from:'2026-12-02',to:'2026-12-02'},b=dateRangeBounds(range.from,range.to);
+ assert.equal(b.after,b.start/1000-1);assert.equal(b.before,b.end/1000);
+ assert.equal(dateRangeBounds('2026-02-30','2026-03-04'),null);
+ assert.equal(dateRangeBounds('2026-12-04','2026-12-03'),null);
+ const a=[{id:1,start_date:new Date(b.start-1).toISOString()},{id:2,start_date:new Date(b.start).toISOString()},{id:3,start_date:new Date(b.end-1).toISOString()},{id:4,start_date:new Date(b.end).toISOString()}];
+ assert.deepEqual(filterActivitiesInRange(a,range).map(x=>x.id),[2,3]);assert.equal(a.length,4);
+});
+test('upstream range is bounded to one page and rejects malformed timestamps',()=>{
+ const v=activityQuery('1704067199','1706745600');
+ assert.equal(v.rangeOnly,true);assert.equal(v.params.get('page'),'1');assert.equal(v.params.get('per_page'),'100');
+ assert.equal(activityQuery(null,null).rangeOnly,false);
+ assert.equal(activityQuery('123',null),null);assert.equal(activityQuery('123','122'),null);assert.equal(activityQuery('123','x'),null);
+});

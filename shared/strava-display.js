@@ -30,3 +30,33 @@ export function paceLabel(minutes){
   const rounded=Math.round(minutes*60);
   return Math.floor(rounded/60)+':'+String(rounded%60).padStart(2,'0');
 }
+
+// Unit expression of the official period summary, not an aggregation of runs.
+// min/km = seconds / meters * 1000 / 60.
+export function officialPeriodPace(total){
+  const distance=readMetric(total?.distance),seconds=readMetric(total?.moving_time);
+  return distance>0&&seconds>0?seconds*1000/(distance*60):null;
+}
+const localDay=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+export function officialPeriodRange(period,now=new Date()){
+  if(period==='all_run_totals')return null;
+  const start=new Date(now);
+  if(period==='recent_run_totals')start.setDate(start.getDate()-27);
+  else if(period==='ytd_run_totals')start.setMonth(0,1);
+  else return null;
+  return {from:localDay(start),to:localDay(now)};
+}
+// End date is inclusive; local-calendar boundaries also work across DST.
+export function dateRangeBounds(from,to){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(from||'')||!/^\d{4}-\d{2}-\d{2}$/.test(to||'')||from>to)return null;
+  const start=new Date(from+'T00:00:00'),last=new Date(to+'T00:00:00');
+  if(!Number.isFinite(+start)||!Number.isFinite(+last)||localDay(start)!==from||localDay(last)!==to||start.getFullYear()<1970)return null;
+  const end=new Date(last);end.setDate(end.getDate()+1);
+  return {start:+start,end:+end,after:Math.floor(+start/1000)-1,before:Math.floor(+end/1000)};
+}
+export function filterActivitiesInRange(activities,range){
+  if(!range)return activities;
+  const bounds=dateRangeBounds(range.from,range.to);
+  if(!bounds)return [];
+  return activities.filter(a=>{const time=Date.parse(a?.start_date);return time>=bounds.start&&time<bounds.end;});
+}
