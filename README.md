@@ -1,4 +1,4 @@
-# RunCoach AI 3.0.0 – candidato beta multiutente
+# RunCoach AI 3.0.1 – candidato beta multiutente
 La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
 ## Configurazione (Supabase)
@@ -7,7 +7,7 @@ La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve 
 3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
 4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
 5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse registrate manualmente; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse manuali.
-6. Dopo il merge in produzione, verificare /api/health (version 3.0.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+6. Dopo il merge in produzione, verificare /api/health (version 3.0.1; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
 7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
 ## Migrazione 2.1
@@ -28,3 +28,6 @@ npm test
 npm run build
 ```
 I test HTTP usano due account simulati e il test PostgreSQL via PGlite verifica la policy RLS e la concorrenza. Nessun test necessita credenziali reali. Lo sviluppo locale richiede un database separato di test e variabili .env proprie. Per Windows, npm run dev; il backend Express non è destinato alla produzione. Non pubblicare la beta finché la migrazione SQL e i test reali non sono completati.
+
+### Diagnosi connessione
+Se il profilo non si carica, la 3.0.1 mostra un codice DB_* sanitizzato. DB_AUTH: password del ruolo tecnico; DB_TENANT: host e username; DB_SCHEMA/DB_PERMISSION: migrazione; DB_TLS: scaricare il certificato CA ufficiale dal progetto Supabase e configurarlo in DATABASE_CA_CERT su Vercel. Il runtime verifica sempre il certificato TLS. Non pubblicare credenziali o stringhe complete.

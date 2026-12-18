@@ -1,4 +1,4 @@
-import { accountStore, athleteKey } from './account-store.js';
+import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
 import { randomBytes } from 'node:crypto';
 import express from 'express';
@@ -88,17 +88,17 @@ app.all('/api/account/state',async(req,res)=>{
     if(!Number.isSafeInteger(req.body.revision)||req.body.revision<0||!req.body.state)return res.status(400).json({error:'Richiesta non valida.'});
     const saved=await store.save(id,req.body.revision,req.body.state);
     return saved?res.json({athleteId:id,...saved}):res.status(409).json({error:'Dati modificati da un altro dispositivo.'});
-  }catch{return res.status(502).json({error:'Database temporaneamente non disponibile.'});}
+  }catch(error){const d=databaseDiagnostic(error);return res.status(502).json({error:d.message+' ('+d.code+')',code:d.code});}
 });
 app.post('/api/account/delete',async(req,res)=>{
   const id=athleteKey(req.session.strava?.athlete);
   if(!id)return res.status(401).json({error:'Accedi con Strava.'});
   if(req.headers.origin!==localOrigin||req.headers['x-runcoach-account']!==id)return res.status(403).json({error:'Richiesta non autorizzata.'});
   try{const store=accountStore();if(!store)return res.status(503).json({error:'Database non configurato.'});await store.remove(id);req.session.destroy(()=>res.json({ok:true}));}
-  catch{return res.status(502).json({error:'Database temporaneamente non disponibile.'});}
+  catch(error){const d=databaseDiagnostic(error);return res.status(502).json({error:d.message+' ('+d.code+')',code:d.code});}
 });
 app.post('/api/coach/generate',(_req,res)=>res.status(410).json({error:'Gemini disabilitato. Usa il piano automatico.'}));
-app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.0.0',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
+app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.0.1',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
 app.listen(PORT, () => console.log(`RunCoach API server in ascolto su http://localhost:${PORT}`));
 
 function cryptoRandom() { return randomBytes(24).toString('hex'); }

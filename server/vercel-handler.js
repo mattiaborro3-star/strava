@@ -1,4 +1,4 @@
-import { accountStore, athleteKey } from './account-store.js';
+import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { getIronSession } from 'iron-session';
@@ -196,6 +196,11 @@ export async function handle(path, req, res, services = {}) {
       return json(res,410,{error:'Generazione AI disabilitata. Usa il piano automatico basato su dati inseriti manualmente.'});
     }
   } catch (error) {
+    if(path==='/account/state'||path==='/account/delete'){
+      const diagnostic=databaseDiagnostic(error);
+      console.warn('RunCoach database failure:',diagnostic.code);
+      return json(res,502,{error:diagnostic.message+' ('+diagnostic.code+')',code:diagnostic.code});
+    }
     console.error('RunCoach API failure:', path, error?.name || 'Error');
     return json(res, 502, { error: 'Servizio temporaneamente non disponibile. Riprova.' });
   }

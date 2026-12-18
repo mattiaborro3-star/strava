@@ -53,3 +53,24 @@ test('actual PostgreSQL RLS denies cross-athlete access; transactional store iso
   await db.exec('RESET ROLE; SET ROLE anon');
   await assert.rejects(()=>db.query('SELECT * FROM runcoach.account_state'));
 });
+test('database diagnostics classify known failures and never copy upstream text or credentials',async()=>{
+  const {databaseDiagnostic,databaseOptions}=await import('../server/account-store.js');
+  const cases=[
+    [{code:'28P01',message:'password authentication failed for user SECRET'},'DB_AUTH'],
+    [{message:'Tenant or user not found super-secret'},'DB_TENANT'],
+    [{code:'SELF_SIGNED_CERT_IN_CHAIN',message:'super-secret'},'DB_TLS'],
+    [{code:'42501',message:'permission denied super-secret'},'DB_PERMISSION'],
+    [{code:'42P01',message:'relation missing super-secret'},'DB_SCHEMA'],
+    [{message:'timeout expired super-secret'},'DB_TIMEOUT'],
+    [{code:'ENOTFOUND',message:'dns super-secret'},'DB_NETWORK'],
+    [{message:'unexpected super-secret'},'DB_UNKNOWN']
+  ];
+  for(const [err,expected] of cases){
+    const d=databaseDiagnostic(err);assert.equal(d.code,expected);assert.ok(!d.message.includes('super-secret'));assert.ok(!d.message.includes('SECRET'));
+  }
+  const opts=databaseOptions('postgresql://runcoach_app.abcdefghijklmnopqrst:secret@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=disable&statement_timeout=1000');
+  assert.equal(opts.ssl.rejectUnauthorized,true);assert.ok(!opts.connectionString.includes('sslmode'));assert.ok(!opts.connectionString.includes('statement_timeout'));assert.equal(opts.statement_timeout,undefined);
+  assert.throws(()=>databaseOptions('postgresql://runcoach_app.abcdefghijklmnopqrst:PASSWORD@aws-1-eu-west-1.pooler.supabase.com:6543/postgres'),{code:'DB_URI_INVALID'});
+  assert.throws(()=>databaseOptions('postgresql://postgres.abcdefghijklmnopqrst:secret@aws-1-eu-west-1.pooler.supabase.com:6543/postgres'),{code:'DB_POOLER_CONFIG'});
+  assert.throws(()=>databaseOptions('postgresql://runcoach_app.abcdefghijklmnopqrst:secret@aws-1-eu-west-1.pooler.supabase.com:6543/postgres','not a certificate'),{code:'DB_CA_INVALID'});
+});
