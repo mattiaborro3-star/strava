@@ -8,11 +8,12 @@ export default function health(req, res) {
   const c = config();
   return json(res, 200, {
     ok: true,
-    version: '2.1.1',
+    version: '3.0.0',
     stravaConfigured: c.configured,
     missing: c.missing,
     invalid: c.invalid,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: false,
+    databaseConfigured: Boolean(process.env.DATABASE_URL),
     platform: 'vercel'
   });
 }

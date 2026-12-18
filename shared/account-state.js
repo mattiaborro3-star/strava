@@ -1,0 +1,47 @@
+// Only independent, manually entered data is persisted. Strava API payloads,
+// tokens and old AI-derived plans are deliberately excluded.
+const text=(v,max=200)=>typeof v==='string'?v.slice(0,max):'';
+const finite=(v,min=0,max=1000000)=>Number.isFinite(Number(v))?Math.max(min,Math.min(max,Number(v))):min;
+const date=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'') && Number.isFinite(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v ? v : '';
+const iso=v=>typeof v==='string' && Number.isFinite(Date.parse(v))?new Date(v).toISOString():'';
+const arr=(v,max)=>Array.isArray(v)?v.slice(0,max):[];
+export const isManualActivity=a=>Boolean(a && /^manual_/.test(String(a.id)) && !a.stravaId && !a.gear_id && !a.stravaGearId);
+export const isManualShoe=s=>Boolean(s && /^shoe_/.test(String(s.id)) && !s.stravaGearId);
+const validShoeId=v=>/^shoe_/.test(String(v||''))?text(v,100):null;
+export function cleanGoal(g={}) {
+  if(!g||typeof g!=='object')g={};
+  return {targetDistance:text(g.targetDistance,40)||'10K',targetTimeOrPace:text(g.targetTimeOrPace),daysPerWeek:Math.round(finite(g.daysPerWeek||4,1,6)),
+    focus:text(g.focus),raceDate:date(g.raceDate),maxHr:finite(g.maxHr||190,80,240),raceId:/^race_/.test(String(g.raceId||''))?text(g.raceId,100):null,raceName:text(g.raceName)};
+}
+function cleanActivity(a){
+  return {id:text(a.id,100),name:text(a.name),start_date:iso(a.start_date),distance:finite(a.distance,0,500000),moving_time:finite(a.moving_time,0,172800),
+    total_elevation_gain:finite(a.total_elevation_gain),average_heartrate:finite(a.average_heartrate,0,250),max_heartrate:finite(a.max_heartrate,0,260),
+    average_cadence:finite(a.average_cadence,0,300),type:'Run',workout_type:text(a.workout_type,40),perceived_exertion:finite(a.perceived_exertion,0,10),shoeId:validShoeId(a.shoeId)};
+}
+function cleanPlan(p){
+  if (!p || p.inputSource!=='manual' || !['automatic','local'].includes(p.source) || !date(p.startDate) || !date(p.raceDate)) return null;
+  const weeks=arr(p.weeks,105).filter(w=>w&&typeof w==='object').map(w=>({weekNumber:finite(w.weekNumber,1,105),theme:text(w.theme),totalKm:finite(w.totalKm,0,500),
+    workouts:arr(w.workouts,7).filter(a=>a&&typeof a==='object').map(a=>({id:text(a.id,150),date:date(a.date),day:text(a.day,40),type:text(a.type,40),title:text(a.title),distanceOrDuration:text(a.distanceOrDuration),
+      targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed)}))}));
+  return {source:p.source,inputSource:'manual',raceId:/^race_/.test(String(p.raceId||''))?text(p.raceId,100):null,raceName:text(p.raceName),
+    startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,3000),estimatedRacePace:text(p.estimatedRacePace),weeks};
+}
+export function cleanAccountState(input={}){
+  if(!input||typeof input!=='object')input={};
+  return {activities:arr(input.activities,2000).filter(isManualActivity).map(cleanActivity).filter(a=>a.start_date && a.distance>0 && a.moving_time>0),
+    shoes:arr(input.shoes,200).filter(isManualShoe).map(s=>({id:text(s.id,100),brand:text(s.brand,100),model:text(s.model,100),firstUse:date(s.firstUse),initialKm:finite(s.initialKm??s.km),lifespanKm:finite(s.lifespanKm||700,100,10000)})),
+    races:arr(input.races,100).filter(r=>r && /^race_/.test(String(r.id)) && date(r.date)).map(r=>({id:text(r.id,100),name:text(r.name),date:date(r.date),distance:text(r.distance,40),target:text(r.target),plan:cleanPlan(r.plan)})),
+    goalConfig:cleanGoal(input.goalConfig),trainingPlan:cleanPlan(input.trainingPlan)};
+}
+export function legacyState(storage, athleteName){
+  try{
+    const read=(key,fallback)=>JSON.parse(storage.getItem(key)||JSON.stringify(fallback));
+    const legacy=read('runcoach_strava_config',{});
+    if(!legacy.athleteName || legacy.athleteName.trim()!==athleteName.trim())return null;
+    const state=cleanAccountState({activities:read('runcoach_activities',[]),shoes:read('runcoach_shoes',[]),races:read('runcoach_races',[]),goalConfig:read('runcoach_goal_config',{})});
+    return state.activities.length||state.shoes.length||state.races.length?state:null;
+  }catch{return null;}
+}
+export function clearLegacy(storage){
+  for(const key of ['runcoach_activities','runcoach_shoes','runcoach_races','runcoach_goal_config','runcoach_ai_plan','runcoach_strava_config'])storage.removeItem(key);
+}

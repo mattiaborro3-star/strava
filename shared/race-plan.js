@@ -120,3 +120,16 @@ export function buildRacePlan(race, activities, current, today = localDate(), pr
   return { source:'automatic',raceId:race.id,raceName:race.name,raceDate:race.date,startDate:today,goal,
     planTitle:`Preparazione · ${race.name}`,coachAnalysis:advice.join(' '),estimatedRacePace:'Non stimato',weeks };
 }
+
+// Local planner. No external model and no Strava-derived input.
+export function buildFreePlan(goal, manualActivities, today=localDate()){
+  const range=preparationWindow(goal.raceDate,today);
+  const race={id:'free',name:'Fine preparazione',date:goal.raceDate,distance:goal.targetDistance,target:goal.targetTimeOrPace};
+  const plan=buildRacePlan(race,manualActivities,goal,today);
+  const lastWeek=plan.weeks.at(-1), last=lastWeek.workouts.at(-1);
+  lastWeek.totalKm=Math.max(0,Math.round((lastWeek.totalKm-(raceDistance(goal.targetDistance)||0))*10)/10);
+  Object.assign(last,{type:'Riposo',title:'Fine preparazione · recupero',distanceOrDuration:'—',targetPace:'—',hrZone:'—',description:'Rivaluta il percorso e come ti senti; non aggiungere una prova massimale improvvisata.'});
+  for(const week of plan.weeks)week.theme=week.theme.replace('gara','finale').replace('pre-gara','finale');
+  return {...plan,source:'local',inputSource:'manual',raceId:null,raceName:'',goal:{...goal,raceId:null,raceName:null},planTitle:'Preparazione · '+goal.targetDistance,
+    coachAnalysis:range.remainingDays===0?'Il periodo termina oggi: non improvvisare sedute impegnative.':plan.coachAnalysis.replace(/giorno gara/gi,'giorno finale').replace(/prima della gara/gi,'prima della data finale').replace(/gara/gi,'obiettivo')};
+}

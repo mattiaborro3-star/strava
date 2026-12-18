@@ -1,3 +1,4 @@
+import { accountStore, athleteKey } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
 import { randomBytes } from 'node:crypto';
 import express from 'express';
@@ -18,7 +19,7 @@ app.use(session({
   saveUninitialized: false,
   cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 30 * 24 * 60 * 60 * 1000 }
 }));
-app.use(express.json());
+app.use(express.json({limit:'1200kb'}));
 
 app.get('/api/strava/auth', (req, res) => {
   if (!configured) return res.status(503).json({ error: 'Configura STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET e STRAVA_REDIRECT_URI nel file .env del server.' });
@@ -73,15 +74,31 @@ app.get('/api/strava/activities', async (req, res) => {
 
 app.post('/api/strava/disconnect', (req, res) => { req.session.strava = null; req.session.save(() => res.json({ ok: true })); });
 app.get('/api/strava/status', (req, res) => res.json({ connected: Boolean(req.session.strava), athlete: req.session.strava?.athlete || null }));
-app.post('/api/coach/generate', async (req, res) => {
-  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'Configura GEMINI_API_KEY nel file .env del server per attivare l’Allenatore AI.' });
-  try {
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify(req.body) });
-    const data = await response.json();
-    res.status(response.status).json(data);
-  } catch (e) { res.status(502).json({ error: 'Servizio AI temporaneamente non disponibile.' }); }
+const localOrigin=process.env.APP_ORIGIN||'http://localhost:5173';
+app.all('/api/account/state',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const id=athleteKey(req.session.strava?.athlete);
+  if(!id)return res.status(401).json({error:'Accedi con Strava.'});
+  if(req.headers['x-runcoach-account']!==id)return res.status(409).json({error:'Account cambiato.'});
+  if(!['GET','POST'].includes(req.method))return res.status(405).json({error:'Metodo non consentito.'});
+  if(req.method==='POST'&&req.headers.origin!==localOrigin)return res.status(403).json({error:'Origine non autorizzata.'});
+  try{
+    const store=accountStore();if(!store)return res.status(503).json({error:'Database non configurato.'});
+    if(req.method==='GET')return res.json({athleteId:id,...await store.load(id)});
+    if(!Number.isSafeInteger(req.body.revision)||req.body.revision<0||!req.body.state)return res.status(400).json({error:'Richiesta non valida.'});
+    const saved=await store.save(id,req.body.revision,req.body.state);
+    return saved?res.json({athleteId:id,...saved}):res.status(409).json({error:'Dati modificati da un altro dispositivo.'});
+  }catch{return res.status(502).json({error:'Database temporaneamente non disponibile.'});}
 });
-app.get('/api/health', (_req, res) => res.json({ ok: true, stravaConfigured: configured, geminiConfigured: Boolean(process.env.GEMINI_API_KEY) }));
+app.post('/api/account/delete',async(req,res)=>{
+  const id=athleteKey(req.session.strava?.athlete);
+  if(!id)return res.status(401).json({error:'Accedi con Strava.'});
+  if(req.headers.origin!==localOrigin||req.headers['x-runcoach-account']!==id)return res.status(403).json({error:'Richiesta non autorizzata.'});
+  try{const store=accountStore();if(!store)return res.status(503).json({error:'Database non configurato.'});await store.remove(id);req.session.destroy(()=>res.json({ok:true}));}
+  catch{return res.status(502).json({error:'Database temporaneamente non disponibile.'});}
+});
+app.post('/api/coach/generate',(_req,res)=>res.status(410).json({error:'Gemini disabilitato. Usa il piano automatico.'}));
+app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.0.0',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
 app.listen(PORT, () => console.log(`RunCoach API server in ascolto su http://localhost:${PORT}`));
 
 function cryptoRandom() { return randomBytes(24).toString('hex'); }

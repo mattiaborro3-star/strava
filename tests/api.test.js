@@ -8,10 +8,14 @@ import status from '../api/strava/status.js';
 import activities from '../api/strava/activities.js';
 import disconnect from '../api/strava/disconnect.js';
 import coach from '../api/coach/generate.js';
+import { handle } from '../server/vercel-handler.js';
 
 const origin = 'https://runcoach-test.example';
 const realFetch = globalThis.fetch;
+const records=new Map();
+const store={load:async id=>records.get(id)||{state:{},revision:0},save:async(id,revision,state)=>{const old=records.get(id);if((old?.revision||0)!==revision)return null;records.set(id,{state,revision:revision+1});return {revision:revision+1};},remove:async id=>records.delete(id)};
 const routeHandlers = {
+  '/api/account/state':(req,res)=>handle('/account/state',req,res,{store}), '/api/account/delete':(req,res)=>handle('/account/delete',req,res,{store}),
   '/api/health': health, '/api/strava/auth': auth, '/api/strava/callback': callback,
   '/api/strava/status': status, '/api/strava/activities': activities,
   '/api/strava/disconnect': disconnect, '/api/coach/generate': coach
@@ -47,6 +51,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
   const base = `http://127.0.0.1:${server.address().port}`;
   let tokenRequests = 0;
   let exchangeFailure = null;
+  let athleteId=5;
   let activityRequests = 0;
   globalThis.fetch = async (url, opts = {}) => {
     const address = String(url);
@@ -56,7 +61,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
       if (opts.body.get('grant_type') === 'authorization_code') {
         assert.equal(opts.body.get('code'), 'test-code');
         if (exchangeFailure) return exchangeFailure();
-        return Response.json({ access_token: 'old-token', refresh_token: 'refresh-1', expires_at: 1, athlete: { id: 5, firstname: 'Test', lastname: 'Runner', private_field: 'do-not-keep' } });
+        return Response.json({ access_token: 'old-token', refresh_token: 'refresh-1', expires_at: 1, athlete: { id: athleteId, firstname: 'Test', lastname: 'Runner', private_field: 'do-not-keep' } });
       }
       assert.equal(opts.body.get('refresh_token'), 'refresh-1');
       return Response.json({ access_token: 'new-token', refresh_token: 'refresh-2', expires_at: Math.floor(Date.now()/1000)+3600 });
@@ -89,7 +94,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '2.1.1');
+    assert.equal(JSON.parse(body).version, '3.0.0');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
@@ -163,8 +168,29 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
       }
     } finally { exchangeFailure = null; process.env.STRAVA_CLIENT_SECRET = env.STRAVA_CLIENT_SECRET; }
   });
-  await t.test('AI only for authenticated requests; disconnect clears cookie', async () => {
-    assert.equal((await post('/api/coach/generate', sessionCookie)).status, 200);
+  await t.test('two athletes cannot read, write or delete another athlete’s cloud records',async()=>{
+    const statePath='/api/account/state';
+    const load=(c,id)=>request(statePath,{headers:{cookie:c,'x-runcoach-account':id}});
+    const write=(c,id,revision,state)=>request(statePath,{method:'POST',headers:{cookie:c,origin,'x-runcoach-account':id,'content-type':'application/json'},body:JSON.stringify({revision,state})});
+    assert.equal((await get(statePath)).status,401);
+    assert.equal((await load(sessionCookie,'6')).status,409);
+    assert.equal((await write(sessionCookie,'5',0,{races:[{name:'Only 5'}]})).status,200);
+    athleteId=6;
+    const start=await get('/api/strava/auth');
+    const url=new URL((await start.json()).url);
+    const cb=await get('/api/strava/callback?code=test-code&state='+url.searchParams.get('state')+'&scope=read,activity:read_all',cookie(start));
+    const other=cookie(cb);
+    assert.equal((await (await load(other,'6')).json()).revision,0);
+    assert.equal((await load(other,'5')).status,409);
+    assert.equal((await write(other,'5',1,{races:[]})).status,409);
+    assert.equal((await write(other,'6',0,{races:[{name:'Only 6'}]})).status,200);
+    assert.equal((await write(other,'6',0,{races:[]})).status,409);
+    assert.equal((await (await load(sessionCookie,'5')).json()).state.races[0].name,'Only 5');
+    const deleteReq=await request('/api/account/delete',{method:'POST',headers:{cookie:other,origin,'x-runcoach-account':'6','content-type':'application/json'},body:'{}'});
+    assert.equal(deleteReq.status,200);assert.equal(records.has('6'),false);assert.equal(records.has('5'),true);
+  });
+  await t.test('AI disabled even for authenticated requests; disconnect clears cookie', async () => {
+    assert.equal((await post('/api/coach/generate', sessionCookie)).status, 410);
     const logout = await post('/api/strava/disconnect', sessionCookie);
     assert.equal(logout.status, 200);
     assert.match(logout.headers.get('set-cookie'), /Max-Age=0/i);
