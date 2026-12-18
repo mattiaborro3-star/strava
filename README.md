@@ -1,65 +1,30 @@
-# RunCoach AI – Strava Sync 2.1.1 (Vercel)
- 
-Release 2.1.1: calendario fine preparazione con durata calcolata automaticamente, sincronizzazione scarpe dalle corse Strava e piano gara automatico. Inoltre: diagnosi sicura degli errori OAuth, rimozione degli spazi esterni dal Client Secret, interfaccia invariata, API con percorsi espliciti, configurazione Vercel inclusa, gestione più chiara degli errori HTTP e test OAuth con Strava simulato. Il backend è nella cartella `api/`, al livello di `package.json`, e condivide il codice in `server/`. Vercel deve compilare il **progetto sorgente**, non la sola cartella `dist`.
+# RunCoach AI 3.0.0 – candidato beta multiutente
+La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
-## Pubblicazione su Vercel
+## Configurazione (Supabase)
+1. Creare un progetto e un ruolo PostgreSQL di login **runcoach_app** con password casuale privata, senza privilegi amministrativi. Non usare il ruolo postgres per il runtime.
+2. In SQL Editor eseguire il file `supabase/migrations/003_multiuser.sql`. È idempotente e non contiene password. Crea schema privato, tabella e policy RLS per atleta.
+3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
+4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
+5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse registrate manualmente; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse manuali.
+6. Dopo il merge in produzione, verificare /api/health (version 3.0.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
-1. Collega il repository GitHub al progetto Vercel (Settings → Git). Se è già collegato, usa il branch di produzione `main`.
-2. Settings → Build and Deployment: Framework Preset **Vite**, Root Directory **.** (radice del repository), Build Command **npm run build**, Output Directory **dist**, Node.js **24.x**. Il file `vercel.json` imposta framework e build.
-3. In Settings → Environment Variables, ambiente Production:
+## Migrazione 2.1
+La vecchia app salvava dati nel browser senza un identificativo atleta verificato. Se il nome della sessione corrisponde a quello del vecchio browser e il profilo cloud è vuoto, viene offerta un'importazione esplicita, limitata a gare, attività manuali e scarpe manuali. I vecchi piani derivati da Strava/Gemini e i dati importati da Strava non vengono migrati: risincronizzare e rigenerare. Non cancellare i dati locali prima della verifica della migrazione. Le attività Strava sono visibili nella sessione; la soglia scarpe Strava modificata localmente non persiste tra sessioni. L'importazione/esportazione JSON è limitata alle corse manuali; importazione GPX/TCX non disponibile nella beta.
 
-| Variabile | Valore |
-|---|---|
-| STRAVA_CLIENT_ID | Client ID dell'app Strava |
-| STRAVA_CLIENT_SECRET | Nuovo Client Secret (non inserirlo in GitHub) |
-| STRAVA_REDIRECT_URI | https://runcoach-ai-release-20.vercel.app/api/strava/callback |
-| APP_ORIGIN | https://runcoach-ai-release-20.vercel.app |
-| SESSION_SECRET | Valore casuale privato di almeno 32 caratteri |
-| GEMINI_API_KEY | Facoltativa; chiave Gemini server-side |
+## Sicurezza e privacy
+- L'identità proviene dalla sessione OAuth cifrata e non da un campo della richiesta. L'header di controllo account impedisce scritture da una scheda con identità non corrispondente alla sessione.
+- Le query usano parametri e una transazione con contesto atleta locale; RLS limita SELECT/INSERT/UPDATE/DELETE alle righe del proprio atleta. La revisione impedisce sovrascritture concorrenti; in caso di conflitto ricaricare i dati dopo avere annotato le modifiche non salvate.
+- Le richieste POST controllano Origin. Il ruolo non possiede la tabella e non può accedere attraverso le API pubbliche anon/authenticated.
+- La cancellazione rimuove il record personale cloud e termina la sessione di RunCoach; la revoca dell'autorizzazione Strava si fa nelle impostazioni Strava.
+- Prima della beta pubblica: predisporre l'informativa privacy completa con titolare e contatto effettivo, verificare obblighi Strava (inclusa gestione revoche esterne e cancellazioni, policy su visualizzazione, branding e limiti), configurare la gestione di eventi di deautorizzazione e confermare con Strava la compatibilità del prodotto. Non dichiarare conformità senza questa verifica. Non introdurre AI con dati Strava.
+- Strava conserva la capacità e approvazione nel suo pannello: non aggiungere utenti oltre la capacità autorizzata.
 
-Se l'URL Production effettivo è diverso, sostituiscilo in APP_ORIGIN e STRAVA_REDIRECT_URI.
-Se una credenziale è stata condivisa, rigenerala prima del deploy. Per creare un nuovo SESSION_SECRET:
-
-    node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
-
-4. Su https://www.strava.com/settings/api imposta Website sull'indirizzo HTTPS del sito e Authorization Callback Domain sul suo hostname (senza https, slash o percorsi).
-5. Distribuisci un deployment di produzione dal **nuovo commit**; un Redeploy di un commit precedente non include questa release. Dopo aver modificato le variabili, esegui un nuovo deployment.
-6. Apri https://runcoach-ai-release-20.vercel.app/api/health. Atteso (se tutte le variabili Strava sono valide):
-
-    {"ok":true,"version":"2.1.1","stravaConfigured":true,"missing":[],"invalid":[],"geminiConfigured":false,"platform":"vercel"}
-
-   Se `stravaConfigured` è false, le liste `missing` e `invalid` indicano le variabili da correggere, senza mostrarne il valore. Se è 404, controlla il commit di produzione, la Root Directory e l'elenco Functions del deployment.
-7. Apri l'app sul dominio di produzione e premi **Connetti Strava**.
-
-## Avvio locale (Windows)
-
-Richiede Node.js 24 LTS. Apri CMD direttamente nella cartella contenente package.json:
-
-    npm ci
-    copy .env.example .env
-    npm run dev
-
-Per collegarti a Strava in locale, modifica .env con APP_ORIGIN=http://localhost:5173 e STRAVA_REDIRECT_URI=http://localhost:8787/api/strava/callback. Strava deve avere il dominio callback compatibile. Lo sviluppo locale usa ancora il server Express in server/index.js, con proxy Vite. Non usare il server di sviluppo per produzione.
-
-## Verifiche
-
-    npm test
-    npm run build
-
-I test HTTP avviano le funzioni esplicite localmente, utilizzano iron-session e simulano i server Strava/Gemini. Non eseguono login esterni e non richiedono credenziali reali. Il deploy Vercel e il login OAuth reale devono essere verificati separatamente.
-
-## Sicurezza e limiti
-
-- Client Secret e GEMINI_API_KEY restano nelle variabili server-side, mai nel repository o in variabili VITE_*. Il cookie OAuth è cifrato, HttpOnly e Secure, e ha durata di 30 giorni.
-- Il callback controlla lo state (scadenza 15 minuti) e i permessi di lettura delle attività. Il rinnovo token viene salvato nella sessione.
-- L'Allenatore AI online richiede una sessione Strava per non lasciare accesso anonimo alla chiave Gemini; per l'utilizzo da parte di più utenti occorrono anche quote e limiti per utente. Il modello Gemini è quello configurato dalla release precedente: la disponibilità effettiva non è verificata dai test.
-- La sincronizzazione importa fino a 100 attività recenti; filtra le corse/TrailRun nel frontend. Al primo sync vengono rimosse le corse dimostrative, mentre importazioni e inserimenti manuali restano salvati.
-- Gare, scarpe, attività e piani restano nel localStorage del browser: non sono sincronizzati su più dispositivi e non sono separati per account. Non utilizzare lo stesso browser/profilo con account diversi se vuoi tenere i dati separati.
-- Le soglie delle scarpe e gli allenamenti sono indicativi; non costituiscono valutazioni mediche.
-
-## Scarpe da Strava e gare automatiche
-
-- Il sincronizzatore delle attività usa anche gli identificativi delle scarpe delle corse (Run, TrailRun, VirtualRun); il server richiede ogni paio una sola volta tramite l'API Gear di Strava. Il totale dei km restituito da Strava comprende lo storico del paio, non solo le ultime 100 attività. In caso di errore, il sync delle corse prosegue: la scarpa mostra un totale parziale oppure l'ultimo totale disponibile, indicati chiaramente.
-- Le scarpe Strava sono identificate per ID, non per modello. I paia manuali rimangono separati; le corse locali associate a una scarpa Strava sono conteggiate a parte. Se la stessa corsa è registrata manualmente e poi sincronizzata da Strava, rimuovere la copia manuale per evitare doppi conteggi. La soglia iniziale di 700 km è una stima generica modificabile, non una durata verificata per modello.
-- Salvare una gara apre immediatamente un piano automatico per ogni giorno fino alla data della competizione. Il generatore locale usa lo storico recente effettivo, rest e tapering prudente; funziona senza chiave Gemini, non invia dati a Gemini e non stima tempi gara non verificabili. Ogni gara conserva il proprio piano, aggiornabile manualmente. Il piano libero Gemini esistente resta separato.
-- Date del piano automatico ed esportazione ICS coincidono con le date effettive. Non è un piano clinico o un programma di progressione specialistico; non garantisce preparazione o risultato.
+## Test e sviluppo
+```sh
+npm ci
+npm test
+npm run build
+```
+I test HTTP usano due account simulati e il test PostgreSQL via PGlite verifica la policy RLS e la concorrenza. Nessun test necessita credenziali reali. Lo sviluppo locale richiede un database separato di test e variabili .env proprie. Per Windows, npm run dev; il backend Express non è destinato alla produzione. Non pubblicare la beta finché la migrazione SQL e i test reali non sono completati.
