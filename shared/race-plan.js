@@ -1,3 +1,4 @@
+import {isIndependentActivity,isDeviceActivity} from './account-state.js';
 const DAY = 86400000;
 export function localDate(date = new Date()) {
   return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
@@ -66,10 +67,10 @@ export function goalForRace(race, current, today = localDate()) {
 export function buildRacePlan(race, activities, current, today = localDate(), previousPlan = null) {
   const goal = goalForRace(race,current,today);
   const start = dayNumber(today), days = daysUntilRace(race.date,today);
-  const recent = [...new Map(activities.filter(a => {
+  const recent = [...new Map(activities.filter(isIndependentActivity).filter(a => {
     const d = Date.parse(a.start_date);
     return Number.isFinite(d) && d >= (start-28)*DAY && d < (start+1)*DAY && Number(a.distance)>0 && Number(a.moving_time)>0;
-  }).map(a => [String(a.stravaId || a.id),a])).values()];
+  }).map(a => [String(a.id),a])).values()];
   const averageWeeklyKm = recent.reduce((n,a)=>n+Number(a.distance)/1000,0)/4;
   const recentLongest = Math.max(0,...recent.map(a=>Number(a.distance)/1000));
   const recentlyActive = recent.some(a=>Date.parse(a.start_date)>=(start-10)*DAY);
@@ -130,6 +131,6 @@ export function buildFreePlan(goal, manualActivities, today=localDate()){
   lastWeek.totalKm=Math.max(0,Math.round((lastWeek.totalKm-(raceDistance(goal.targetDistance)||0))*10)/10);
   Object.assign(last,{type:'Riposo',title:'Fine preparazione · recupero',distanceOrDuration:'—',targetPace:'—',hrZone:'—',description:'Rivaluta il percorso e come ti senti; non aggiungere una prova massimale improvvisata.'});
   for(const week of plan.weeks)week.theme=week.theme.replace('gara','finale').replace('pre-gara','finale');
-  return {...plan,source:'local',inputSource:'manual',raceId:null,raceName:'',goal:{...goal,raceId:null,raceName:null},planTitle:'Preparazione · '+goal.targetDistance,
+  return {...plan,source:'local',inputSource:manualActivities.some(isDeviceActivity)?'independent':'manual',raceId:null,raceName:'',goal:{...goal,raceId:null,raceName:null},planTitle:'Preparazione · '+goal.targetDistance,
     coachAnalysis:range.remainingDays===0?'Il periodo termina oggi: non improvvisare sedute impegnative.':plan.coachAnalysis.replace(/giorno gara/gi,'giorno finale').replace(/prima della gara/gi,'prima della data finale').replace(/gara/gi,'obiettivo')};
 }

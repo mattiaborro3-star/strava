@@ -188,7 +188,7 @@ export async function handle(path, req, res, services = {}) {
       const activities = await response.json();
       if (!Array.isArray(activities)) return json(res, 502, { error: 'Risposta attività Strava non valida.' });
       const gearData = await collectStravaGear(activities, auth.accessToken);
-      const displayActivities=activities.map(a=>Object.fromEntries(['id','name','start_date','distance','moving_time','total_elevation_gain','average_heartrate','max_heartrate','average_cadence','type','sport_type','gear_id'].map(k=>[k,a[k]])));
+      const displayActivities=activities.map(a=>Object.fromEntries(['id','name','start_date','distance','moving_time','average_speed','total_elevation_gain','average_heartrate','max_heartrate','average_cadence','type','sport_type','gear_id'].map(k=>[k,a[k]])));
       return json(res, 200, { activities:displayActivities, athlete: auth.athlete || null, ...gearData });
     }
     if (path === '/coach/generate') {

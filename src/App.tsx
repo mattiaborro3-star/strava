@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { cleanAccountState, isManualActivity, isManualShoe, legacyState, clearLegacy } from '../shared/account-state.js';
+import { cleanAccountState, isIndependentActivity, isDeviceActivity, isManualShoe, legacyState, clearLegacy } from '../shared/account-state.js';
+import { importDeviceFile, mergeIndependentImports } from '../shared/device-import.js';
 import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
 import { localDate, daysUntilRace, goalForRace, buildRacePlan, dateAfter, preparationWindow, buildFreePlan } from '../shared/race-plan.js';
 import {
@@ -64,8 +65,9 @@ const formatPace = (distanceMeters, movingTimeSeconds) => {
   if (!distanceMeters || !movingTimeSeconds) return '--:--';
   const km = distanceMeters / 1000;
   const paceSecondsPerKm = movingTimeSeconds / km;
-  const mins = Math.floor(paceSecondsPerKm / 60);
-  const secs = Math.round(paceSecondsPerKm % 60);
+  const rounded = Math.round(paceSecondsPerKm);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 };
 
@@ -99,7 +101,8 @@ const formatDateIT = (isoString) => {
 // Calcola TRIMP semplificato (Training Impulse)
 const calculateTRIMP = (activity, maxHR = 190, restHR = 50) => {
   const durationMin = (activity.moving_time || 0) / 60;
-  const avgHR = activity.average_heartrate || 145;
+  const avgHR = activity.average_heartrate;
+  if (!avgHR || activity.durationBasis==='elapsed' || maxHR<=restHR) return null;
   const hrReserve = Math.max(0.1, Math.min(1, (avgHR - restHR) / (maxHR - restHR)));
   return Math.round(durationMin * hrReserve * 0.64 * Math.exp(1.92 * hrReserve));
 };
@@ -123,7 +126,7 @@ async function apiJson(response) {
 }
 
 function PrivacyInfo(){
-  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività inserite manualmente, le scarpe manuali, le gare e i piani da questi dati.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
+  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività indipendenti (manuali o file originali del dispositivo), le scarpe manuali, le gare e i piani da questi dati.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
 }
 async function accountRequest(path,id,body){
   const res=await fetch(path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:{'X-RunCoach-Account':String(id),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -177,7 +180,12 @@ function AccountDashboard({account,onSessionLost}) {
 
   // Stato Attività Strava
   const [activities,setActivities]=useState(initial.activities||[]);
-  const [stravaConfig,setStravaConfig]=useState({athleteName,isConnected:true,lastSync:new Date().toISOString()});
+  const [activityFilter,setActivityFilter]=useState('all');
+  const [importing,setImporting]=useState(false);
+  const [importFeedback,setImportFeedback]=useState('');
+  const [syncError,setSyncError]=useState('');
+  const importInput=useRef(null);
+  const [stravaConfig,setStravaConfig]=useState({athleteName,isConnected:true,lastSync:null});
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncNotification, setSyncNotification] = useState(null);
@@ -187,11 +195,11 @@ function AccountDashboard({account,onSessionLost}) {
   const [newActivity, setNewActivity] = useState({
     name: '',
     date: new Date().toISOString().split('T')[0],
-    distanceKm: '10',
-    durationMin: '48',
-    elevation: '50',
-    avgHr: '155',
-    cadence: '88',
+    distanceKm: '',
+    durationMin: '',
+    elevation: '',
+    avgHr: '',
+    cadence: '',
     workoutType: 'Lento'
   });
 
@@ -302,7 +310,7 @@ function AccountDashboard({account,onSessionLost}) {
   useEffect(()=>{handleSyncStrava();},[]);
 
   const handleSyncStrava = async () => {
-    setIsSyncing(true);
+    setIsSyncing(true);setSyncError('');
     try {
       const response = await fetch('/api/strava/activities',{cache:'no-store',headers:{'X-RunCoach-Account':accountId}});
       const payload = await apiJson(response);
@@ -314,18 +322,19 @@ function AccountDashboard({account,onSessionLost}) {
       if(String(payload.athlete?.id)!==accountId)throw new Error('Account cambiato. Ricarica la pagina.');
       const runActivities = (payload.activities || []).filter(isRunningActivity).map((act) => ({
         id: `strava_${act.id}`, stravaId: String(act.id), name: act.name, start_date: act.start_date,
-        distance: act.distance, moving_time: act.moving_time, total_elevation_gain: Math.round(act.total_elevation_gain || 0),
+        distance: act.distance, moving_time: act.moving_time, average_speed:act.average_speed, total_elevation_gain: Math.round(act.total_elevation_gain || 0),
         average_heartrate: Math.round(act.average_heartrate || 0), max_heartrate: Math.round(act.max_heartrate || 0),
         average_cadence: Math.round(act.average_cadence || 0), type: 'Run', sport_type: act.sport_type,
         gear_id: runningGearId(act), workout_type: 'Corsa Strava', perceived_exertion: 6
       }));
-      setActivities(prev=>[...prev.filter(isManualActivity),...runActivities.map(a=>({...a,shoeId:a.gear_id?stravaShoeId(a.gear_id):null}))].sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)));
+      setActivities(prev=>[...prev.filter(isIndependentActivity),...runActivities.map(a=>({...a,shoeId:a.gear_id?stravaShoeId(a.gear_id):null}))].sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)));
       setShoes(prev=>mergeStravaShoes(prev.filter(isManualShoe),runActivities,payload.gear||[]));
       setStravaConfig((prev) => ({ ...prev, isConnected: true, lastSync: new Date().toISOString(), athleteName: payload.athlete?.firstname ? `${payload.athlete.firstname} ${payload.athlete.lastname || ''}`.trim() : 'Account Strava collegato' }));
       const pairCount = new Set(runActivities.map(a => a.gear_id).filter(Boolean)).size;
       const unavailable = payload.gearUnavailable?.length || 0;
       triggerNotice('success', `Sincronizzate ${runActivities.length} corse e ${pairCount} paia da Strava.${unavailable ? ' Alcuni dettagli delle scarpe non sono disponibili: riprova più tardi.' : ''}`);
     } catch (error) {
+      setSyncError(error.message||'Errore durante la sincronizzazione.');
       triggerNotice('error', error.message || 'Errore durante la sincronizzazione.');
     } finally { setIsSyncing(false); }
   };
@@ -338,19 +347,42 @@ function AccountDashboard({account,onSessionLost}) {
     try{
       if(file.size>1200000)throw new Error('File troppo grande.');
       const parsed=JSON.parse(await file.text());
-      if(!Array.isArray(parsed)||!parsed.every(isManualActivity))throw new Error('Importa solo file JSON di corse manuali esportate da RunCoach.');
+      if(!Array.isArray(parsed)||!parsed.every(isIndependentActivity))throw new Error('Importa solo JSON di corse indipendenti esportate da RunCoach.');
+      if(!window.confirm('Confermi che il JSON proviene da un tuo export RunCoach con sole attività indipendenti, non da Strava?'))return;
       const accepted=cleanAccountState({activities:parsed}).activities;
-      setActivities(prev=>[...new Map([...prev,...accepted].map(a=>[a.id,a])).values()]);
-      triggerNotice('success',`Corse manuali importate: ${accepted.length}`);
+      if(!accepted.length||accepted.length!==parsed.length)throw new Error('Dati JSON mancanti o non validi.');
+      if(activities.filter(isIndependentActivity).length+accepted.filter(a=>!activities.some(b=>a.id===b.id)).length>2000)throw new Error('Limite di 2000 attività indipendenti raggiunto.');
+      setActivities(prev=>mergeIndependentImports(prev,accepted).activities);
+      triggerNotice('success',`Corse indipendenti importate: ${accepted.length}`);
     }catch(error){triggerNotice('error',error.message);}
   };
+  const handleDeviceImport=async e=>{
+    const files=Array.from(e.target.files||[]) as File[];e.target.value='';if(!files.length||importing)return;
+    if(files.length>30){setImportFeedback('Seleziona al massimo 30 file alla volta.');return;}
+    if(!window.confirm('Confermi che sono file originali delle tue corse, esportati direttamente dal dispositivo o da una piattaforma che ne autorizza l’uso in RunCoach (non esportazioni Strava)? Verranno salvati nel tuo account solo i riepiloghi, non il percorso GPS.'))return;
+    setImporting(true);setImportFeedback('');
+    try{
+      const parsed=[],errors=[];
+      for(const file of files){try{parsed.push(...await importDeviceFile(file));}catch(err){errors.push(file.name+': '+err.message);}}
+      if(stopped.current)return;
+      if(parsed.length>2000)throw new Error('Troppi riepiloghi, seleziona meno file.');
+      const accepted=cleanAccountState({activities:parsed}).activities;
+      if(accepted.length!==parsed.length)throw new Error('Riepiloghi non validi.');
+      const next=mergeIndependentImports(activities,accepted);
+      if(next.activities.filter(isIndependentActivity).length>2000)throw new Error('Limite di 2000 attività indipendenti raggiunto. Riduci il numero di file.');
+      setActivities(prev=>mergeIndependentImports(prev,accepted).activities);
+      const message=`${next.added} corse aggiunte · ${next.duplicates} doppioni ignorati`+(errors.length?` · ${errors.length} file non importati: ${errors.join('; ')}`:'');
+      setImportFeedback(message);triggerNotice(errors.length?'error':'success',message);
+    }catch(err){setImportFeedback(err.message);triggerNotice('error',err.message);}
+    finally{setImporting(false);}
+  };
   const handleExportJSON = () => {
-    const dataStr = JSON.stringify(activities.filter(isManualActivity), null, 2);
+    const dataStr = JSON.stringify(activities.filter(isIndependentActivity), null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `runcoach_corse_manuali_${new Date().toISOString().split('T')[0]}.json`;
+    a.download = `runcoach_corse_indipendenti_${new Date().toISOString().split('T')[0]}.json`;
     a.click();
     URL.revokeObjectURL(url);
     triggerNotice('success', 'Storico attività esportato in formato JSON.');
@@ -361,19 +393,21 @@ function AccountDashboard({account,onSessionLost}) {
   // ==========================================================================
   const handleAddManualActivity = (e) => {
     e.preventDefault();
-    const distMeters = Math.round(parseFloat(newActivity.distanceKm || 5) * 1000);
-    const timeSec = Math.round(parseFloat(newActivity.durationMin || 25) * 60);
+    const distMeters = Math.round(Number(newActivity.distanceKm)*1000);
+    const timeSec = Math.round(Number(newActivity.durationMin)*60);
+    if(!(distMeters>0&&distMeters<=500000&&timeSec>0&&timeSec<=172800)){triggerNotice('error','Inserisci distanza e durata reali e valide.');return;}
+    if(activities.filter(isIndependentActivity).length>=2000){triggerNotice('error','Limite di 2000 attività raggiunto.');return;}
 
     const created = {
-      id: `manual_${Date.now()}`,
+      id: `manual_${crypto.randomUUID()}`,
       name: newActivity.name.trim() || `Corsa ${newActivity.workoutType}`,
       start_date: new Date(newActivity.date).toISOString(),
       distance: distMeters,
       moving_time: timeSec,
       total_elevation_gain: parseInt(newActivity.elevation || 0, 10),
-      average_heartrate: parseInt(newActivity.avgHr || 150, 10),
-      max_heartrate: parseInt(newActivity.avgHr || 150, 10) + 16,
-      average_cadence: parseInt(newActivity.cadence || 86, 10),
+      average_heartrate: parseInt(newActivity.avgHr || 0, 10),
+      max_heartrate: 0,
+      average_cadence: parseInt(newActivity.cadence || 0, 10),
       type: 'Run',
       workout_type: newActivity.workoutType,
       perceived_exertion: 6,
@@ -386,11 +420,11 @@ function AccountDashboard({account,onSessionLost}) {
     setNewActivity({
       name: '',
       date: new Date().toISOString().split('T')[0],
-      distanceKm: '10',
-      durationMin: '48',
-      elevation: '50',
-      avgHr: '155',
-      cadence: '88',
+      distanceKm: '',
+      durationMin: '',
+      elevation: '',
+      avgHr: '',
+      cadence: '',
       workoutType: 'Lento'
     });
     triggerNotice('success', 'Nuova attività aggiunta allo storico!');
@@ -398,7 +432,7 @@ function AccountDashboard({account,onSessionLost}) {
 
   const handleDeleteActivity = (id) => {
     setActivities((prev) => prev.filter((a) => a.id !== id));
-    triggerNotice('success', id.startsWith('strava_')?'Corsa rimossa dalla vista. Sarà ricaricata alla prossima sincronizzazione.':'Attività manuale rimossa.');
+    triggerNotice('success', id.startsWith('strava_')?'Corsa rimossa dalla vista. Sarà ricaricata alla prossima sincronizzazione.':'Attività indipendente rimossa.');
   };
 
   const assignShoeToActivity = (activity, nextShoeId) => {
@@ -409,12 +443,12 @@ function AccountDashboard({account,onSessionLost}) {
     setActivities(prev => prev.map(item => item.id === activity.id ? { ...item, shoeId: nextShoeId || null } : item));
   };
 
-  const realActivities = () => activities.filter(isManualActivity);
+  const realActivities = () => activities.filter(isIndependentActivity);
 
   const showRacePlan = (race, regenerate = false) => {
     try {
       const goal = goalForRace(race, goalConfig);
-      const plan = !regenerate && race.plan ? race.plan : {...buildRacePlan(race, realActivities(), goal, localDate(), race.plan),inputSource:'manual'};
+      const plan = !regenerate && race.plan ? race.plan : {...buildRacePlan(race, realActivities(), goal, localDate(), race.plan),inputSource:realActivities().some(isDeviceActivity)?'independent':'manual'};
       setGoalConfig(goal);
       setTrainingPlan(plan);
       setPlanError(null);
@@ -430,7 +464,7 @@ function AccountDashboard({account,onSessionLost}) {
     try {
       const race = { ...newRace, name:newRace.name.trim(), id:`race_${Date.now()}` };
       const goal = goalForRace(race, goalConfig);
-      const plan = {...buildRacePlan(race, realActivities(), goal),inputSource:'manual'};
+      const plan = {...buildRacePlan(race, realActivities(), goal),inputSource:realActivities().some(isDeviceActivity)?'independent':'manual'};
       setRaces(prev => [...prev, { ...race, plan }].sort((a,b)=>a.date.localeCompare(b.date)));
       setGoalConfig(goal);
       setTrainingPlan(plan);
@@ -446,27 +480,18 @@ function AccountDashboard({account,onSessionLost}) {
   // CALCOLO KPI E DATI GRAFICI ANALITICI
   // ==========================================================================
   const analytics = useMemo(() => {
-    const sorted = activities.filter(isManualActivity).sort(
+    const sorted = activities.filter(isIndependentActivity).sort(
       (a, b) => new Date(b.start_date) - new Date(a.start_date)
     );
 
     const totalDistanceKm = sorted.reduce((acc, a) => acc + a.distance / 1000, 0);
     const totalTimeSec = sorted.reduce((acc, a) => acc + a.moving_time, 0);
     const totalElevation = sorted.reduce((acc, a) => acc + (a.total_elevation_gain || 0), 0);
-    const avgHr =
-      sorted.length > 0
-        ? Math.round(
-            sorted.reduce((acc, a) => acc + (a.average_heartrate || 150), 0) / sorted.length
-          )
-        : 0;
+    const measured=sorted.filter(a=>a.average_heartrate>0);
+    const avgHr=measured.length?Math.round(measured.reduce((sum,a)=>sum+a.average_heartrate,0)/measured.length):null;
 
-    const avgPaceSec = totalDistanceKm > 0 ? totalTimeSec / totalDistanceKm : 0;
-    const avgPaceFormatted =
-      avgPaceSec > 0
-        ? `${Math.floor(avgPaceSec / 60)}:${
-            Math.round(avgPaceSec % 60) < 10 ? '0' : ''
-          }${Math.round(avgPaceSec % 60)}`
-        : '--:--';
+    const avgPaceFormatted = formatPace(totalDistanceKm*1000,totalTimeSec);
+    const hasElapsed=sorted.some(a=>a.durationBasis==='elapsed');
 
     // Calcolo ACWR (Acute:Chronic Workload Ratio)
     const now = new Date();
@@ -475,11 +500,12 @@ function AccountDashboard({account,onSessionLost}) {
 
     // ACWR semplificato su finestre temporali reali: carico 7 giorni / media settimanale dei 28 giorni.
     const acuteLoad = sorted.filter((act) => new Date(act.start_date) >= sevenDaysAgo && new Date(act.start_date) <= now)
-      .reduce((sum, act) => sum + calculateTRIMP(act, goalConfig.maxHr), 0);
+      .reduce((sum, act) => sum + (calculateTRIMP(act, goalConfig.maxHr)||0), 0);
     const chronic28d = sorted.filter((act) => new Date(act.start_date) >= twentyEightDaysAgo && new Date(act.start_date) <= now)
-      .reduce((sum, act) => sum + calculateTRIMP(act, goalConfig.maxHr), 0);
+      .reduce((sum, act) => sum + (calculateTRIMP(act, goalConfig.maxHr)||0), 0);
     const chronicLoadAvg = chronic28d / 4;
-    const acwr = chronicLoadAvg > 0 ? Number((acuteLoad / chronicLoadAvg).toFixed(2)) : 0;
+    const coverage=measured.filter(a=>a.durationBasis!=='elapsed'&&new Date(a.start_date)>=twentyEightDaysAgo&&new Date(a.start_date)<=now);
+    const acwr = coverage.length>=4&&chronicLoadAvg>0 ? Number((acuteLoad / chronicLoadAvg).toFixed(2)) : null;
 
     // Chilometraggio ultimi 7 / 30 giorni (o ultimi batch)
     const last4RunsKm = sorted
@@ -499,7 +525,7 @@ function AccountDashboard({account,onSessionLost}) {
           km: Number((act.distance / 1000).toFixed(1)),
           pace: paceMin,
           paceStr: formatPace(act.distance, act.moving_time),
-          hr: act.average_heartrate || 150,
+          hr: act.average_heartrate || null,
           trimp: calculateTRIMP(act, goalConfig.maxHr)
         };
       });
@@ -514,10 +540,11 @@ function AccountDashboard({account,onSessionLost}) {
     ];
 
     sorted.forEach((act) => {
-      const hrRatio = (act.average_heartrate || 150) / goalConfig.maxHr;
+      if(!act.average_heartrate||act.durationBasis==='elapsed')return;
+      const hrRatio = act.average_heartrate / goalConfig.maxHr;
       const mins = Math.round(act.moving_time / 60);
-      if (hrRatio < 0.68) zonesCount[0].minutes += mins;
-      else if (hrRatio < 0.78) zonesCount[1].minutes += mins;
+      if (hrRatio < 0.65) zonesCount[0].minutes += mins;
+      else if (hrRatio < 0.76) zonesCount[1].minutes += mins;
       else if (hrRatio < 0.85) zonesCount[2].minutes += mins;
       else if (hrRatio < 0.91) zonesCount[3].minutes += mins;
       else zonesCount[4].minutes += mins;
@@ -528,7 +555,7 @@ function AccountDashboard({account,onSessionLost}) {
       totalDistanceKm: totalDistanceKm.toFixed(1),
       last4RunsKm,
       totalElevation,
-      avgHr,
+      avgHr,hasElapsed,
       avgPaceFormatted,
       acwr,
       chartRuns,
@@ -862,7 +889,7 @@ function AccountDashboard({account,onSessionLost}) {
                         : 'Account non collegato'}
                     </span>
                     <span className={`text-xs ${textMuted}`}>
-                      • Ultimo agg.: {formatDateIT(stravaConfig.lastSync)}
+                      {stravaConfig.lastSync?`· Ultimo agg.: ${formatDateIT(stravaConfig.lastSync)}`:isSyncing?'· Sincronizzazione…':'· In attesa di sincronizzazione'}
                     </span>
                   </div>
                   <p className={`text-xs ${textMuted} mt-0.5`}>
@@ -889,7 +916,17 @@ function AccountDashboard({account,onSessionLost}) {
               </div>
             </div>
 
-            <p className={`text-xs ${textMuted}`}>Statistiche sulle attività inserite manualmente. Le corse Strava sono visibili nella scheda Attività.</p>
+            <section className={`p-5 rounded-2xl border ${bgCard} space-y-4`}>
+              <div className="flex flex-wrap justify-between items-center gap-3"><div><h2 className="text-lg font-extrabold">Le tue ultime corse</h2><p className={`text-xs mt-1 ${textMuted}`}>Attività Strava · dati originali visibili solo a te</p></div><button onClick={()=>{setActivityFilter('strava');setActiveTab('activities')}} className="text-sm font-bold text-[#FC4C02] flex items-center gap-1">Tutte le attività <ChevronRight className="w-4 h-4"/></button></div>
+              {syncError&&<p role="alert" className="text-sm text-red-400">{syncError}</p>}
+              {activities.some(a=>a.stravaId)?<div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">{activities.filter(a=>a.stravaId).sort((a,b)=>Date.parse(b.start_date)-Date.parse(a.start_date)).slice(0,3).map(a=><div key={a.id} className={`rounded-xl border p-4 ${bgSubCard}`}><div className="flex items-center justify-between gap-2"><span className={`text-xs ${textMuted}`}>{formatDateIT(a.start_date)}</span><span className="text-[11px] font-bold text-[#FC4C02]">Strava</span></div><h3 className="font-bold mt-2 truncate" title={a.name}>{a.name}</h3><div className="grid grid-cols-2 gap-3 mt-4"><div><p className={`text-xs ${textMuted}`}>Distanza</p><p className="text-2xl font-extrabold">{Number.isFinite(a.distance)?(a.distance/1000).toFixed(2):'—'} <span className="text-sm">km</span></p></div><div><p className={`text-xs ${textMuted}`}>Tempo</p><p className="font-bold mt-1">{a.moving_time?formatDuration(a.moving_time):'—'}</p></div><div><p className={`text-xs ${textMuted}`}>FC media</p><p className="font-bold">{a.average_heartrate||'—'} bpm</p></div><div><p className={`text-xs ${textMuted}`}>Dislivello</p><p className="font-bold">{a.total_elevation_gain??'—'} m</p></div></div><a href={`https://www.strava.com/activities/${encodeURIComponent(a.stravaId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-[#FC4C02] mt-4">Vedi su Strava <ExternalLink className="w-3 h-3"/></a></div>)}</div>:<p className={`text-sm ${textMuted}`}>{isSyncing?'Caricamento delle corse Strava…':syncError?'Sincronizzazione non riuscita.':'Nessuna corsa Strava disponibile.'}</p>}
+            </section>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="text-lg font-extrabold">Statistiche di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>{analytics.sorted.length} corse indipendenti · dati manuali e file del dispositivo, esclusi i dati Strava</p></div>
+              <button onClick={()=>{setActiveTab('activities');setActivityFilter('independent')}} className="px-4 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold flex items-center gap-2"><Upload className="w-4 h-4"/> Importa dal dispositivo</button>
+            </div>
+            {analytics.sorted.length===0?<div className={`p-8 rounded-2xl border border-dashed text-center ${bgCard}`}><Upload className="mx-auto w-8 h-8 text-[#FC4C02] mb-3"/><h3 className="font-bold">Aggiungi il tuo storico per attivare i grafici</h3><p className={`mt-2 text-sm ${textMuted}`}>Importa file FIT, GPX o TCX originali delle tue corse oppure aggiungi un allenamento manuale. Le corse Strava restano visibili qui sopra.</p><button onClick={()=>setShowAddModal(true)} className="mt-4 text-sm font-bold text-[#FC4C02]">Aggiungi una corsa manuale</button></div>:<>
+            
             {/* 5 KPI Cards Principali */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
               {/* KPI 1: Volume */}
@@ -926,7 +963,7 @@ function AccountDashboard({account,onSessionLost}) {
                   <span className={`text-xs font-semibold ${textMuted}`}>min/km</span>
                 </div>
                 <p className="text-xs text-emerald-400 mt-1 font-medium">
-                  Ritmo aerobico costante
+                  {analytics.hasElapsed?'Include tempi trascorsi GPX':'Media ponderata sulla distanza'}
                 </p>
               </div>
 
@@ -941,18 +978,18 @@ function AccountDashboard({account,onSessionLost}) {
                   </div>
                 </div>
                 <div className="mt-3 flex items-baseline gap-2">
-                  <span className="text-2xl font-extrabold">{analytics.acwr}</span>
+                  <span className="text-2xl font-extrabold">{analytics.acwr??'—'}</span>
                   <span
                     className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                      analytics.acwr >= 0.8 && analytics.acwr <= 1.3
+                      analytics.acwr!==null && analytics.acwr >= 0.8 && analytics.acwr <= 1.3
                         ? 'bg-emerald-500/15 text-emerald-400'
                         : 'bg-amber-500/15 text-amber-400'
                     }`}
                   >
-                    {analytics.acwr >= 0.8 && analytics.acwr <= 1.3 ? 'Ottimale' : 'Attenzione'}
+                    {analytics.acwr!==null && analytics.acwr >= 0.8 && analytics.acwr <= 1.3 ? '0.8–1.3' : analytics.acwr===null?'Dati insufficienti':'Fuori intervallo'}
                   </span>
                 </div>
-                <p className={`text-xs ${textMuted} mt-1`}>Range ideale: 0.80 - 1.30</p>
+                <p className={`text-xs ${textMuted} mt-1`}>Stima descrittiva, non un indicatore di sicurezza</p>
               </div>
 
               {/* KPI 4: Frequenza Cardiaca Media */}
@@ -966,11 +1003,11 @@ function AccountDashboard({account,onSessionLost}) {
                   </div>
                 </div>
                 <div className="mt-3 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-extrabold">{analytics.avgHr}</span>
+                  <span className="text-2xl font-extrabold">{analytics.avgHr??'—'}</span>
                   <span className={`text-xs font-semibold ${textMuted}`}>bpm</span>
                 </div>
                 <p className={`text-xs ${textMuted} mt-1`}>
-                  ~{Math.round((analytics.avgHr / goalConfig.maxHr) * 100)}% FCmax ({goalConfig.maxHr})
+                  {analytics.avgHr? `~${Math.round((analytics.avgHr/goalConfig.maxHr)*100)}% FCmax (${goalConfig.maxHr})`:'Nessuna FC rilevata'}
                 </p>
               </div>
 
@@ -988,7 +1025,7 @@ function AccountDashboard({account,onSessionLost}) {
                   <span className="text-2xl font-extrabold">{analytics.totalElevation}</span>
                   <span className={`text-xs font-semibold ${textMuted}`}>m D+</span>
                 </div>
-                <p className={`text-xs ${textMuted} mt-1`}>Su {activities.length} corse</p>
+                <p className={`text-xs ${textMuted} mt-1`}>Su {analytics.sorted.length} corse</p>
               </div>
             </div>
 
@@ -998,9 +1035,9 @@ function AccountDashboard({account,onSessionLost}) {
               <div className={`lg:col-span-2 p-6 rounded-2xl border ${bgCard}`}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
                   <div>
-                    <h3 className="font-bold text-base">Andamento Chilometraggio & Carico TRIMP</h3>
+                    <h3 className="font-bold text-base">Andamento chilometraggio</h3>
                     <p className={`text-xs ${textMuted}`}>
-                      Distanza percorsa (km) nelle ultime uscite sincronizzate da Strava
+                      Distanza nelle ultime uscite indipendenti
                     </p>
                   </div>
                   <span className="text-xs font-semibold text-[#FC4C02] bg-[#FC4C02]/10 px-2.5 py-1 rounded-lg self-start">
@@ -1062,9 +1099,9 @@ function AccountDashboard({account,onSessionLost}) {
               {/* Grafico 2: Distribuzione Zone Cardiache / Ritmo */}
               <div className={`p-6 rounded-2xl border ${bgCard} flex flex-col justify-between`}>
                 <div>
-                  <h3 className="font-bold text-base">Distribuzione Zone FC (Z1–Z5)</h3>
+                  <h3 className="font-bold text-base">Stima fasce FC media (Z1–Z5)</h3>
                   <p className={`text-xs ${textMuted} mb-4`}>
-                    Minuti trascorsi per fascia di intensità cardiaca
+                    Durata delle corse per fascia di FC media (non tempo effettivo in zona)
                   </p>
                 </div>
 
@@ -1095,7 +1132,7 @@ function AccountDashboard({account,onSessionLost}) {
                 </div>
 
                 <div className={`mt-5 pt-4 border-t ${darkMode ? 'border-slate-800' : 'border-slate-200'} text-xs ${textMuted}`}>
-                  Le statistiche e le stime del carico si riferiscono alle sole attività inserite manualmente.
+                  Solo corse indipendenti con FC misurata e tempo registrato. Le stime non sostituiscono le misure effettive.
                 </div>
               </div>
             </div>
@@ -1104,9 +1141,9 @@ function AccountDashboard({account,onSessionLost}) {
             <div className={`p-6 rounded-2xl border ${bgCard}`}>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                 <div>
-                  <h3 className="font-bold text-base">Trend Passo Medio & Frequenza Cardiaca</h3>
+                  <h3 className="font-bold text-base">Carico TRIMP per corsa</h3>
                   <p className={`text-xs ${textMuted}`}>
-                    Confronto tra ritmo medio (min/km decimale) e sforzo cardiaco (bpm)
+                    Stima del carico sulle corse con frequenza cardiaca disponibile.
                   </p>
                 </div>
               </div>
@@ -1149,6 +1186,7 @@ function AccountDashboard({account,onSessionLost}) {
                 </ResponsiveContainer>
               </div>
             </div>
+            </>}
           </div>
         )}
 
@@ -1164,7 +1202,7 @@ function AccountDashboard({account,onSessionLost}) {
               <div>
                 <h2 className="text-lg font-extrabold">Storico Attività di Corsa</h2>
                 <p className={`text-xs ${textMuted}`}>
-                  Tutte le uscite sincronizzate da Strava o importate da file GPX/TCX/JSON
+                  Strava, file originali FIT/GPX/TCX e corse manuali
                 </p>
               </div>
 
@@ -1177,22 +1215,26 @@ function AccountDashboard({account,onSessionLost}) {
                   Aggiungi Corsa
                 </button>
 
-                <label className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${bgSubCard}`}><Upload className="w-4 h-4"/>Importa corse manuali<input type="file" accept=".json" onChange={handleManualImport} className="hidden"/></label>
+                <button disabled={importing} onClick={()=>importInput.current?.click()} className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold ${bgSubCard}`}><Upload className="w-4 h-4"/>{importing?'Importazione…':'Importa FIT / GPX / TCX'}</button><input ref={importInput} type="file" accept=".fit,.gpx,.tcx" multiple onChange={handleDeviceImport} className="hidden"/>
+                <label className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${bgSubCard}`}><Upload className="w-4 h-4"/>Importa JSON<input type="file" accept=".json" onChange={handleManualImport} className="hidden"/></label>
                 <button
                   onClick={handleExportJSON}
                   className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold transition ${bgSubCard} hover:border-[#FC4C02]`}
                 >
                   <Download className="w-4 h-4" />
-                  Esporta corse manuali
+                  Esporta JSON
                 </button>
               </div>
             </div>
 
+            <div className={`p-4 rounded-xl border ${bgCard}`}><p className={`text-xs ${textMuted}`}>Importa solo file delle tue corse, originali del dispositivo o da fonti autorizzate (non esportazioni Strava). Il GPX usa distanza GPS e tempo trascorso stimati; non salva il percorso. Una corsa presente anche su Strava rimane separata e non viene sommata alle statistiche.</p>{importFeedback&&<p role="status" className="text-sm mt-2 break-words">{importFeedback}</p>}</div>
+            <div className="flex flex-wrap gap-2">{[['all','Tutte',activities.length],['strava','Strava',activities.filter(a=>a.stravaId).length],['independent','Indipendenti',activities.filter(isIndependentActivity).length]].map(([id,label,count])=><button key={id} onClick={()=>setActivityFilter(String(id))} className={`rounded-xl px-3 py-2 text-xs font-bold border ${activityFilter===id?'bg-[#FC4C02] text-white border-[#FC4C02]':bgSubCard}`}>{label} ({count})</button>)}</div>
             {/* Lista Attività */}
             <div className="grid grid-cols-1 gap-3.5">
-              {[...activities].sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)).map((act) => {
-                const pace = formatPace(act.distance, act.moving_time);
-                const trimp = isManualActivity(act)?calculateTRIMP(act, goalConfig.maxHr):'—';
+              {!activities.some(a=>activityFilter==='all'||(activityFilter==='strava'?a.stravaId:isIndependentActivity(a)))&&<p className={`p-5 rounded-xl border ${bgCard} ${textMuted}`}>Nessuna attività in questa categoria.</p>}
+              {[...activities].filter(a=>activityFilter==='all'||(activityFilter==='strava'?a.stravaId:isIndependentActivity(a))).sort((a,b)=>new Date(b.start_date)-new Date(a.start_date)).map((act) => {
+                const pace = act.stravaId?(act.average_speed>0?formatPace(1000,1000/act.average_speed):'—'):formatPace(act.distance, act.moving_time);
+                const trimp = isIndependentActivity(act)?(calculateTRIMP(act, goalConfig.maxHr)??'—'):'—';
                 return (
                   <div
                     key={act.id}
@@ -1207,14 +1249,14 @@ function AccountDashboard({account,onSessionLost}) {
                               act.workout_type
                             )}`}
                           >
-                            {act.workout_type || 'Corsa'}
+                            {act.stravaId?'Strava':isDeviceActivity(act)?act.fileFormat.toUpperCase():act.workout_type || 'Manuale'}
                           </span>
                           <span className={`text-xs ${textMuted}`}>
                             {formatDateIT(act.start_date)}
                           </span>
                         </div>
                         <h3 className="font-bold text-base sm:text-lg">{act.name}</h3>
-                        {act.stravaId && act.gear_id ? <div className={`text-xs ${textMuted}`}><span className="text-[#FC4C02] font-semibold">Scarpe Strava:</span> {shoeTitle(shoes.find(s => s.stravaGearId === act.gear_id) || {stravaGearId:act.gear_id})} <span>· modifica su Strava</span></div> : shoes.length > 0 && <div className="mt-1"><select aria-label="Associa scarpe a questa corsa" value={act.shoeId || ''} onChange={(e) => assignShoeToActivity(act, e.target.value)} className={`max-w-xs px-2 py-1 rounded-lg border text-xs ${inputBg}`}><option value="">Associa scarpe utilizzate…</option>{shoes.filter(isManualShoe).map((shoe) => <option key={shoe.id} value={shoe.id}>{shoeTitle(shoe)}</option>)}</select>{act.stravaId && <p className={`text-[11px] mt-1 ${textMuted}`}>Nessun paio assegnato su Strava.</p>}</div>}
+                        {act.stravaId && act.gear_id ? <div className={`text-xs ${textMuted}`}><span className="text-[#FC4C02] font-semibold">Scarpe Strava:</span> {shoeTitle(shoes.find(s => s.stravaGearId === act.gear_id) || {stravaGearId:act.gear_id})} <span>· modifica su Strava</span></div> : !act.stravaId && shoes.filter(isManualShoe).length > 0 && <div className="mt-1"><select aria-label="Associa scarpe a questa corsa" value={act.shoeId || ''} onChange={(e) => assignShoeToActivity(act, e.target.value)} className={`max-w-xs px-2 py-1 rounded-lg border text-xs ${inputBg}`}><option value="">Associa scarpe utilizzate…</option>{shoes.filter(isManualShoe).map((shoe) => <option key={shoe.id} value={shoe.id}>{shoeTitle(shoe)}</option>)}</select>{act.stravaId && <p className={`text-[11px] mt-1 ${textMuted}`}>Nessun paio assegnato su Strava.</p>}</div>}
                       </div>
 
                       {/* Metriche Dettagliate */}
@@ -1227,14 +1269,14 @@ function AccountDashboard({account,onSessionLost}) {
                         </div>
 
                         <div>
-                          <span className={`block text-[11px] uppercase ${textMuted}`}>Passo</span>
+                          <span className={`block text-[11px] uppercase ${textMuted}`}>{act.durationBasis==='elapsed'?'Passo stimato':'Passo'}</span>
                           <span className="font-extrabold text-sm sm:text-base text-[#FC4C02]">
                             {pace} /km
                           </span>
                         </div>
 
                         <div>
-                          <span className={`block text-[11px] uppercase ${textMuted}`}>Tempo</span>
+                          <span className={`block text-[11px] uppercase ${textMuted}`}>{act.durationBasis==='elapsed'?'Tempo trascorso':'Tempo'}</span>
                           <span className="font-bold text-sm sm:text-base">
                             {formatDuration(act.moving_time)}
                           </span>
@@ -1297,12 +1339,13 @@ function AccountDashboard({account,onSessionLost}) {
                   <div>
                     <h2 className="font-extrabold text-base">{goalConfig.raceId ? 'Obiettivo gara' : 'Configura piano'}</h2>
                     <p className={`text-xs ${textMuted}`}>
-                      {goalConfig.raceId ? goalConfig.raceName : `Basato sulle tue ${activities.filter(isManualActivity).length} corse manuali`}
+                      {goalConfig.raceId ? goalConfig.raceName : `Basato sulle tue ${activities.filter(isIndependentActivity).length} corse indipendenti`}
                     </p>
                   </div>
                 </div>
 
                 {goalConfig.raceId && <div className={`p-3 rounded-xl border text-sm ${bgSubCard}`}><div className="font-bold">{goalConfig.targetDistance} · {formatDateIT(goalConfig.raceDate+'T12:00:00')}</div><div className={`text-xs mt-1 ${textMuted}`}>{goalConfig.targetTimeOrPace || 'Nessun tempo obiettivo'} · {preparation?.remainingDays ?? 0} giorni alla gara</div><button type="button" className="text-xs text-[#FC4C02] font-bold mt-2" onClick={()=>setGoalConfig(p=>({...p,raceId:null,raceName:null}))}>Crea invece un piano libero</button></div>}
+                <p className={`text-xs ${textMuted}`}>Il piano viene calcolato localmente dalle corse manuali o importate dal dispositivo, non dai dati Strava.</p>
                 {/* Distanza Target */}
                 {!goalConfig.raceId && <><div>
                   <label className="block text-xs font-bold mb-1.5">Distanza Gara Obiettivo</label>
@@ -1422,7 +1465,7 @@ function AccountDashboard({account,onSessionLost}) {
                   {isGeneratingPlan ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      Analisi Strava & Generazione...
+                      Generazione piano...
                     </>
                   ) : (
                     <>
@@ -1455,7 +1498,7 @@ function AccountDashboard({account,onSessionLost}) {
                   <h3 className="text-xl font-extrabold">Nessuna tabella generata</h3>
                   <p className={`text-sm ${textMuted} max-w-md mt-2 mb-6`}>
                     Imposta il tuo obiettivo (es. 10K sotto i 42 minuti o Mezza Maratona) e lascia
-                    che il generatore consideri le tue attività inserite manualmente per costruire un
+                    che il generatore consideri le tue attività indipendenti per costruire un
                     programma su misura.
                   </p>
                   <button
@@ -1478,7 +1521,7 @@ function AccountDashboard({account,onSessionLost}) {
                     Elaborazione Fisiologica e Calcolo Ritmi in corso...
                   </h3>
                   <p className={`text-xs ${textMuted} max-w-md mt-2`}>
-                    Il generatore sta valutando il tuo passo medio manuale ({analytics.avgPaceFormatted}{' '}
+                    Il generatore sta valutando il tuo passo medio indipendente ({analytics.avgPaceFormatted}{' '}
                     min/km), le zone cardiache e il carico ACWR ({analytics.acwr}) per strutturare
                     le settimane di carico e scarico.
                   </p>
@@ -1499,6 +1542,7 @@ function AccountDashboard({account,onSessionLost}) {
                             {trainingPlan.startDate && trainingPlan.raceDate ? `${formatDateIT(trainingPlan.startDate+'T12:00:00')} – ${formatDateIT(trainingPlan.raceDate+'T12:00:00')}` : `Passo Gara Stimato: ${trainingPlan.estimatedRacePace}`}
                           </span>
                         </div>
+                        <p className={`text-xs mb-1 ${textMuted}`}>Coach locale · dati indipendenti · nessun invio a modelli AI</p>
                         <h2 className="text-xl sm:text-2xl font-extrabold">
                           {trainingPlan.planTitle}
                         </h2>
@@ -1695,7 +1739,7 @@ function AccountDashboard({account,onSessionLost}) {
           <div className="max-w-5xl mx-auto space-y-5">
             <div className={`p-6 rounded-2xl border ${bgCard}`}>
               <h2 className="text-xl font-extrabold">Gare obiettivo</h2>
-              <p className={`text-sm mt-1 ${textMuted}`}>Inserisci la gara: appena la salvi, RunCoach crea un piano giornaliero e consigli fino alla data prevista, in base ai dati manuali.</p>
+              <p className={`text-sm mt-1 ${textMuted}`}>Inserisci la gara: appena la salvi, RunCoach crea un piano giornaliero e consigli fino alla data prevista, in base ai dati indipendenti.</p>
               <form className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-5" onSubmit={addRace}>
                 <input required value={newRace.name} onChange={(e) => setNewRace({...newRace,name:e.target.value})} placeholder="Nome gara" className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
                 <input required type="date" min={localDate()} value={newRace.date} onChange={(e) => setNewRace({...newRace,date:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
@@ -1734,7 +1778,7 @@ function AccountDashboard({account,onSessionLost}) {
         {activeTab === 'strava_settings' && (
           <div className="max-w-3xl mx-auto space-y-5"><div className={`p-7 rounded-2xl border ${bgCard} space-y-5`}>
             <div><h2 className="text-xl font-extrabold">Account personale</h2><p className={`text-sm ${textMuted}`}>{athleteName} · Strava collegato</p></div>
-            <p className={`text-sm ${textMuted}`}>Le gare, i piani e i dati manuali vengono salvati nel tuo spazio cloud. Le corse e le scarpe Strava sono ricaricate durante la sessione.</p>
+            <p className={`text-sm ${textMuted}`}>Le gare, i piani e i dati indipendenti vengono salvati nel tuo spazio cloud. Le corse e le scarpe Strava sono ricaricate durante la sessione.</p>
             <div className="flex flex-wrap gap-3"><button onClick={logout} className="px-5 py-3 rounded-xl bg-[#FC4C02] text-white font-bold">Esci</button><button onClick={deleteAccount} className="px-5 py-3 rounded-xl border border-red-500/40 text-red-400 font-bold">Cancella dati e esci</button></div>
             <PrivacyInfo/>
           </div></div>
@@ -1805,7 +1849,7 @@ function AccountDashboard({account,onSessionLost}) {
                   <label className="block text-xs font-bold mb-1">Distanza (km)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    min="0.1" max="500" step="0.1"
                     required
                     value={newActivity.distanceKm}
                     onChange={(e) =>

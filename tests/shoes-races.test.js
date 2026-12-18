@@ -45,7 +45,10 @@ const race={id:'race_1',name:'10K domenica',date:'2026-12-20',distance:'10K',tar
 const goal={daysPerWeek:4};
 test('nearby Sunday race plan starts today, ends exactly on race day and tapers',()=>{
   const activities=[run(1,'g11',7000),run(2,'g11',6000,'2026-12-12T12:00:00Z'),run(3,'g11',8000,'2026-12-10T12:00:00Z'),run(4,'g11',8000,'2026-12-05T12:00:00Z')];
-  const plan=buildRacePlan(race,activities,goal,'2026-12-17');
+  const independent=activities.map((a,i)=>({id:'manual_'+i,start_date:a.start_date,distance:a.distance,moving_time:a.moving_time}));
+  const plan=buildRacePlan(race,independent,goal,'2026-12-17');
+  const blocked=buildRacePlan(race,activities,goal,'2026-12-17');
+  assert.match(blocked.coachAnalysis,/Non ci sono corse recenti/);
   const workouts=plan.weeks.flatMap(w=>w.workouts);
   assert.equal(workouts.length,4);
   assert.equal(workouts[0].date,'2026-12-17');
