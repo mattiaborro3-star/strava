@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useState} from 'react';
-import { BarChart2,ChevronRight,Clock,Heart,Mountain,Zap,Compass,ExternalLink } from 'lucide-react';
+import { BarChart2,ChevronRight,Clock,Mountain,Zap,Compass,ExternalLink } from 'lucide-react';
 import { ResponsiveContainer,AreaChart,Area,LineChart,Line,BarChart,Bar,XAxis,YAxis,Tooltip,CartesianGrid } from 'recharts';
 import {activityDisplayPoints,paceLabel,officialPeriodPace,officialPeriodRange,dateRangeBounds,filterActivitiesInRange} from '../shared/strava-display.js';
 import {isRunningActivity} from '../shared/strava-shoes.js';
@@ -53,7 +53,6 @@ export default function StravaDashboard({accountId,lastSync,pageLimited,activiti
     {label:'Chilometri',value:decimal(total?.distance==null?null:total.distance/1000),unit:'km',icon:Compass,color:'#FC4C02',detail:'Totale Strava del periodo'},
     {label:'Passo medio',value:paceLabel(officialPeriodPace(total)),unit:'min/km',icon:Zap,color:'#60a5fa',detail:'Tempo / distanza ufficiali'},
     {label:'Tempo',value:duration(total?.moving_time),unit:'',icon:Clock,color:'#34d399',detail:'Tempo in movimento'},
-    {label:'FC media',value:'—',unit:'bpm',icon:Heart,color:'#fb7185',detail:'Media di periodo non fornita'},
     {label:'Dislivello',value:decimal(total?.elevation_gain,0),unit:'m D+',icon:Mountain,color:'#c084fc',detail:'Totale Strava del periodo'}
   ];
   const tick={fontSize:11,fill:darkMode?'#94a3b8':'#64748b'};
@@ -95,9 +94,9 @@ export default function StravaDashboard({accountId,lastSync,pageLimited,activiti
         {applied&&<span className={`text-xs ${textMuted}`}>Periodo: {fullDate(applied.from+'T12:00:00')} – {fullDate(applied.to+'T12:00:00')}</span>}
         {customError&&<span role="alert" className="text-xs text-red-400">{customError}</span>}
       </form>}
-      <p className={`text-xs ${textMuted}`}>{isCustom?'Strava non restituisce riepiloghi aggregati per date personalizzate. I grafici mostrano le singole corse del periodo.':usableTotals?'Totali ufficiali Strava: solo attività con visibilità «Tutti». Il passo medio esprime il tempo in movimento per chilometro del riepilogo selezionato. I grafici includono anche le corse private autorizzate.':runTotalsUnavailable?'Totali ufficiali non disponibili. Sono comunque consultabili le singole corse del periodo.':'Riepilogo del periodo non disponibile.'} La media FC di periodo non è fornita dall’API; vedi la FC media delle singole corse nel grafico.</p>
+      <p className={`text-xs ${textMuted}`}>{isCustom?'Strava non restituisce riepiloghi aggregati per date personalizzate. I grafici mostrano le singole corse del periodo.':usableTotals?'Totali ufficiali Strava: solo attività con visibilità «Tutti». Il passo medio esprime il tempo in movimento per chilometro del riepilogo selezionato. I grafici includono anche le corse private autorizzate.':runTotalsUnavailable?'Totali ufficiali non disponibili. Sono comunque consultabili le singole corse del periodo.':'Riepilogo del periodo non disponibile.'} La FC media delle singole corse è visibile nel grafico sottostante.</p>
       {(isCustom?matchesCustom&&customResult.pageLimited:pageLimited)&&<p className={`text-xs ${textMuted}`}>I grafici mostrano le corse fra le ultime 100 attività restituite da Strava. Per uno storico più remoto seleziona un intervallo personalizzato più breve.</p>}
-      {usableTotals&&<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+      {usableTotals&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {metrics.map(({label,value,unit,icon:Icon,color,detail})=><div key={label} className={`rounded-2xl border p-4 min-w-0 ${bgCard}`}><div className="flex items-center justify-between gap-2"><span className={`text-xs font-semibold uppercase ${textMuted}`}>{label}</span><Icon className="h-5 w-5 shrink-0" style={{color}}/></div><div className="mt-3 flex flex-wrap items-baseline gap-1"><span className="text-2xl font-extrabold">{value}</span><span className={`text-xs ${textMuted}`}>{unit}</span></div><p className={`text-xs mt-1 ${textMuted}`}>{detail}</p></div>)}
       </div>}
       {isCustom&&(customLoading||isSyncing)?<div className={`rounded-2xl border p-7 text-center ${bgCard} ${textMuted}`}>Caricamento delle corse nel periodo…</div>:rows.length>0?<><div className="flex justify-between items-center gap-2 flex-wrap"><h3 className="font-bold">Andamento delle corse <span className={`text-xs font-normal ${textMuted}`}>({rows.length} visualizzate)</span></h3><label className={`text-xs flex items-center gap-2 ${textMuted}`}>Mostra<select value={limit} onChange={e=>setLimit(Number(e.target.value))} className={`rounded-lg border p-2 text-xs ${bgSubCard}`}>{[10,20,50,100].map(n=><option key={n} value={n}>{n===100?'Tutte le caricate':`Ultime ${n}`}</option>)}</select></label></div>
