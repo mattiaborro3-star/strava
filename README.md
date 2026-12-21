@@ -1,4 +1,4 @@
-# RunCoach AI 3.5.0 – beta multiutente
+# RunCoach AI 3.6.0 – beta multiutente
 La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
 ## Configurazione (Supabase)
@@ -7,11 +7,18 @@ La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve 
 3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
 4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
 5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse indipendenti; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse indipendenti (manuali e file originali del dispositivo), mai sulle API Strava.
-6. Dopo il merge in produzione, verificare /api/health (version 3.5.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+6. Dopo il merge in produzione, verificare /api/health (version 3.6.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
 7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
 ## Migrazione 2.1
 La vecchia app salvava dati nel browser senza un identificativo atleta verificato. Se il nome della sessione corrisponde a quello del vecchio browser e il profilo cloud è vuoto, viene offerta un'importazione esplicita, limitata a gare, attività manuali e scarpe manuali. I vecchi piani derivati da Strava/Gemini e i dati importati da Strava non vengono migrati: risincronizzare e rigenerare. Non cancellare i dati locali prima della verifica della migrazione. Le attività Strava sono visibili nella sessione; la soglia scarpe Strava modificata localmente non persiste tra sessioni. L'importazione/esportazione JSON comprende solo attività indipendenti.
+
+## Novità 3.6.0 — Mobile Edition
+- PWA installabile su iPhone da Safari: Condividi → Aggiungi alla schermata Home → Apri come app web (se presente) → Aggiungi. Android e desktop usano la medesima applicazione.
+- Sotto 768 px: navigazione fissa a cinque destinazioni, accesso al piano libero e ai piani gara, menu di gare/scarpe/account. Allenamento di oggi in primo piano e moduli adattati al touch e alle aree sicure iOS.
+- Un solo account e database, nessuna migrazione o nuova variabile. La sessione Safari può essere distinta dalla web app installata: accedere di nuovo se richiesto.
+- Il service worker gestisce soltanto l'errore di rete della navigazione iniziale senza cache di API, login, attività, piani o asset. Non è previsto uso offline dei dati, notifiche push o pubblicazione App Store. La versione desktop resta disponibile sullo stesso URL.
+- Test reale su iPhone: verificare accesso OAuth nel contesto installato, calendario, coach, aggiunta gara, input/date picker, importazione file e salvataggio/ricaricamento incrociato PC-iPhone prima di promuovere la bozza.
 
 ## Novità 3.5.0 — Season Planner
 - Inserimento gare disaccoppiato dai piani, elenco cronologico e salto alla data dal calendario.

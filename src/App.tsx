@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import StravaDashboard from './StravaDashboard';
+import {MobileNavigation,MobileCoachTabs,MobileMore,InstallHelp} from './MobileNavigation';
 import {readMetric} from '../shared/strava-display.js';
 import { cleanAccountState, isIndependentActivity, isDeviceActivity, isManualShoe, legacyState, clearLegacy } from '../shared/account-state.js';
 import { importDeviceFile, mergeIndependentImports } from '../shared/device-import.js';
@@ -176,7 +177,7 @@ export default function App(){
     catch(e){setError(e.message);}
   };
   if(status==='ready'&&account)return <AccountDashboard key={account.athlete.id} account={account} onSessionLost={load}/>;
-  return <div className="min-h-screen bg-[#0B0D11] text-slate-100 flex items-center justify-center p-5"><div className="max-w-md w-full bg-[#141820] border border-slate-800 rounded-2xl p-7 space-y-5"><div className="flex items-center gap-3"><div className="rounded-xl p-3 bg-[#FC4C02]"><Activity className="w-6 h-6"/></div><div><h1 className="text-2xl font-extrabold">RunCoach <span className="text-[#FC4C02]">AI</span></h1><p className="text-sm text-slate-400">Il tuo spazio di allenamento</p></div></div>{status==='loading'?<p className="text-sm text-slate-400">Verifica della sessione e del database…</p>:<><p className="text-sm text-slate-300">Accedi con il tuo account Strava per trovare gare, scarpe e piani personali anche da un altro dispositivo.</p>{error&&<p role="alert" className="text-sm text-red-400">{error}</p>}{status==='error'?<div className="flex flex-col gap-2"><button onClick={load} className="rounded-xl bg-[#FC4C02] p-3 font-bold">Riprova</button><button onClick={async()=>{try{await fetch('/api/strava/disconnect',{method:'POST'});}finally{location.reload();}}} className="rounded-xl border p-3">Esci dalla sessione</button></div>:<button onClick={startLogin} className="w-full rounded-xl bg-[#FC4C02] p-3 font-bold">Connetti Strava</button>}<PrivacyInfo/></>}</div></div>;
+  return <div className="app-login min-h-screen bg-[#0B0D11] text-slate-100 flex items-center justify-center p-5"><div className="max-w-md w-full bg-[#141820] border border-slate-800 rounded-2xl p-7 space-y-5"><div className="flex items-center gap-3"><div className="rounded-xl p-3 bg-[#FC4C02]"><Activity className="w-6 h-6"/></div><div><h1 className="text-2xl font-extrabold">RunCoach <span className="text-[#FC4C02]">AI</span></h1><p className="text-sm text-slate-400">Il tuo spazio di allenamento</p></div></div>{status==='loading'?<p className="text-sm text-slate-400">Verifica della sessione e del database…</p>:<><p className="text-sm text-slate-300">Accedi con il tuo account Strava per trovare gare, scarpe e piani personali anche da un altro dispositivo.</p>{error&&<p role="alert" className="text-sm text-red-400">{error}</p>}{status==='error'?<div className="flex flex-col gap-2"><button onClick={load} className="rounded-xl bg-[#FC4C02] p-3 font-bold">Riprova</button><button onClick={async()=>{try{await fetch('/api/strava/disconnect',{method:'POST'});}finally{location.reload();}}} className="rounded-xl border p-3">Esci dalla sessione</button></div>:<button onClick={startLogin} className="w-full rounded-xl bg-[#FC4C02] p-3 font-bold">Connetti Strava</button>}<PrivacyInfo/><div className="mobile-only"><InstallHelp bgCard="border-slate-800"/></div></>}</div></div>;
 }
 function AccountDashboard({account,onSessionLost}) {
   const accountId=String(account.athlete.id);
@@ -188,6 +189,15 @@ function AccountDashboard({account,onSessionLost}) {
   // Navigazione a schede
   const [activeTab, setActiveTab] = useState('dashboard');
   const [selectedRaceId,setSelectedRaceId]=useState(null);
+  useEffect(()=>{
+    if(window.matchMedia?.('(max-width: 767px)').matches)window.scrollTo({top:0,behavior:'auto'});
+  },[activeTab,selectedRaceId]);
+  useEffect(()=>{
+    document.documentElement.style.colorScheme=darkMode?'dark':'light';
+    const meta=document.querySelector('meta[name="theme-color"]');
+    meta?.setAttribute('content',darkMode?'#0B0D11':'#ffffff');
+    return ()=>{document.documentElement.style.colorScheme='dark';meta?.setAttribute('content','#0B0D11');};
+  },[darkMode]);
   const [races, setRaces] = useState(initial.races||[]);
   const [calendarPlanKey,setCalendarPlanKey]=useState(initial.calendarPlanKey||null);
   const [performanceRecords,setPerformanceRecords]=useState(initial.performanceRecords||[]);
@@ -860,17 +870,17 @@ function AccountDashboard({account,onSessionLost}) {
   const planProgress = useMemo(()=>coachPlanProgress(trainingPlan),[trainingPlan]);
 
   return (
-    <div className={`min-h-screen transition-colors duration-200 ${bgMain} font-sans`}>
+    <div className={`app-shell min-h-screen transition-colors duration-200 ${bgMain} font-sans`}>
       {/* ==================================================================== */}
       {/* TOP NAVIGATION BAR                                                   */}
       {/* ==================================================================== */}
       <header
-        className={`sticky top-0 z-30 border-b backdrop-blur-md ${
+        className={`app-header sticky top-0 z-30 border-b backdrop-blur-md ${
           darkMode ? 'bg-[#0B0D11]/90 border-slate-800' : 'bg-white/90 border-slate-200'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex flex-wrap items-center justify-between h-16 gap-3">
+          <div className="app-header-row flex flex-wrap items-center justify-between h-16 gap-3">
             {/* Brand Logo */}
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#FC4C02] to-[#ff7b39] flex items-center justify-center shadow-lg shadow-[#FC4C02]/25">
@@ -912,7 +922,7 @@ function AccountDashboard({account,onSessionLost}) {
                     ? 'border-slate-800 bg-slate-900 text-slate-300 hover:text-white'
                     : 'border-slate-200 bg-slate-100 text-slate-600 hover:text-slate-900'
                 }`}
-                title="Cambia tema Chiaro/Scuro"
+                title="Cambia tema Chiaro/Scuro" aria-label="Cambia tema Chiaro/Scuro"
               >
                 {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -920,7 +930,7 @@ function AccountDashboard({account,onSessionLost}) {
           </div>
 
           {/* Barra Navigazione Schede */}
-          <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto pb-2 pt-1 no-scrollbar">
+          <nav aria-label="Navigazione desktop" className="desktop-nav flex items-center gap-1 sm:gap-2 overflow-x-auto pb-2 pt-1 no-scrollbar">
             {[
               { id: 'dashboard', label: 'Dashboard', icon: BarChart2 },
               {
@@ -941,6 +951,7 @@ function AccountDashboard({account,onSessionLost}) {
                 <button
                   key={tab.id}
                   onClick={() => navigate(tab.id)}
+                  aria-current={isActive?"page":undefined}
                   className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-all ${
                     isActive
                       ? 'bg-[#FC4C02] text-white shadow-sm'
@@ -987,8 +998,8 @@ function AccountDashboard({account,onSessionLost}) {
       {/* ==================================================================== */}
       {/* CONTENUTO PRINCIPALE                                                 */}
       {/* ==================================================================== */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        <div className={`mb-4 p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${bgCard}`}>
+      <main className="app-content max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        <div className={`cloud-status mb-4 p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${bgCard}`}>
           <span><ShieldCheck className="inline w-4 h-4 mr-1 text-[#FC4C02]"/><strong>{athleteName}</strong> · {cloudStatus==='saved'?'Dati cloud sincronizzati':cloudStatus==='saving'?'Salvataggio…':cloudStatus==='dirty'?'Modifiche in attesa':'Salvataggio non riuscito'}</span>
           {cloudStatus==='error'&&<div className="flex items-center gap-2 flex-wrap"><span className="text-red-400">{cloudError}</span><button onClick={persist} className="underline">Riprova salvataggio</button><button onClick={()=>{if(window.confirm('Ricaricare i dati dal cloud? Le modifiche non salvate andranno perse.'))location.reload();}} className="underline">Ricarica</button></div>}
           <button onClick={()=>setActiveTab('strava_settings')} className="font-bold text-[#FC4C02]">Account</button>
@@ -999,10 +1010,10 @@ function AccountDashboard({account,onSessionLost}) {
         {/* TAB 1: DASHBOARD ANALITICA DELLE PERFORMANCE                       */}
         {/* ================================================================== */}
         {activeTab === 'dashboard' && (
-          <div className="space-y-6">
+          <div className="mobile-dashboard space-y-6">
             {/* Stato Connessione Strava Banner */}
             <div
-              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${bgCard}`}
+              className={`dashboard-connection p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${bgCard}`}
             >
               <div className="flex items-center gap-3.5">
                 <div
@@ -1013,7 +1024,7 @@ function AccountDashboard({account,onSessionLost}) {
                   }`}
                 />
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="sync-status-text flex items-center gap-2">
                     <span className="font-bold text-sm">
                       {stravaConfig.isConnected
                         ? 'Account Strava Collegato (API v3 Live)'
@@ -1030,7 +1041,7 @@ function AccountDashboard({account,onSessionLost}) {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="dashboard-connection-actions flex items-center gap-2">
                 <button
                   onClick={() => setActiveTab('strava_settings')}
                   className={`px-3 py-2 rounded-xl border text-xs font-semibold transition ${bgSubCard} hover:border-[#FC4C02]`}
@@ -1047,7 +1058,7 @@ function AccountDashboard({account,onSessionLost}) {
               </div>
             </div>
 
-            <TodayWorkout entries={calendarEntries} primary={calendarPrimary} paused={coachPaused} today={coachToday} bgCard={bgCard} textMuted={textMuted} onCalendar={()=>navigate('calendar')}/>
+            {calendarEntries.length>0?<div className="dashboard-today"><TodayWorkout entries={calendarEntries} primary={calendarPrimary} paused={coachPaused} today={coachToday} bgCard={bgCard} textMuted={textMuted} onCalendar={()=>navigate('calendar')}/></div>:<button type="button" onClick={()=>navigate('planner')} className={`mobile-only dashboard-today w-full rounded-2xl border p-4 text-left ${bgCard}`}><div className="flex items-center justify-between gap-3"><div><p className={`text-xs font-semibold ${textMuted}`}>Allenamento di oggi</p><p className="font-extrabold mt-1">Crea il tuo piano</p></div><ChevronRight className="text-[#FC4C02] w-5 h-5 shrink-0"/></div></button>}
 
             <StravaDashboard accountId={accountId} lastSync={stravaConfig.lastSync} pageLimited={pageLimited} activities={activities} runTotals={runTotals} runTotalsUnavailable={runTotalsUnavailable} isSyncing={isSyncing} syncError={syncError} darkMode={darkMode} bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted} onActivities={()=>{setActivityFilter('strava');setActiveTab('activities')}}/>
             <button type="button" aria-expanded={showIndependent} onClick={()=>setShowIndependent(v=>!v)} className={`w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left ${bgCard}`}><div><h2 className="font-bold text-sm">Statistiche indipendenti e carico di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>Opzionali · solo dati manuali o file del dispositivo</p></div><ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${showIndependent?'rotate-180':''}`}/></button>
@@ -1461,6 +1472,8 @@ function AccountDashboard({account,onSessionLost}) {
         {/* ================================================================== */}
         {activeTab==='calendar'&&<CoachCalendar entries={calendarEntries} primary={calendarPrimary} races={races} today={coachToday} paused={coachPaused} pausedEntries={pausedCalendarEntries} bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted} onSelect={setCalendarPlanKey} onOpen={openCalendarPlan} onFeedback={calendarFeedback} onComplete={calendarComplete} onMove={calendarMove} onAdapt={calendarAdapt} onCreatePlan={()=>navigate(races.length?'race_planner':'planner')}/>}
 
+        {['planner','race_planner'].includes(activeTab)&&<MobileCoachTabs activeTab={activeTab} bgCard={bgCard} onNavigate={navigate}/>}
+        {activeTab==='more'&&<MobileMore onNavigate={navigate} bgCard={bgCard} textMuted={textMuted}/>}
         {activeTab==='race_planner' && !selectedRace && !selectedSeason && (
           <div className="space-y-5">
             <div className={`p-5 sm:p-6 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}>
@@ -2019,21 +2032,23 @@ function AccountDashboard({account,onSessionLost}) {
             <p className={`text-sm ${textMuted}`}>Le gare, i piani e i dati indipendenti vengono salvati nel tuo spazio cloud. Le corse e le scarpe Strava sono ricaricate durante la sessione.</p>
             <div className="flex flex-wrap gap-3"><button onClick={logout} className="px-5 py-3 rounded-xl bg-[#FC4C02] text-white font-bold">Esci</button><button onClick={deleteAccount} className="px-5 py-3 rounded-xl border border-red-500/40 text-red-400 font-bold">Cancella dati e esci</button></div>
             <PrivacyInfo/>
+            <div className="mobile-only"><InstallHelp bgCard={bgSubCard} textMuted={textMuted}/></div>
           </div></div>
         )}
 
       </main>
+      <MobileNavigation activeTab={activeTab} onNavigate={navigate} darkMode={darkMode}/>
 
       {/* ==================================================================== */}
       {/* MODALE AGGIUNTA CORSA MANUALE                                        */}
       {/* ==================================================================== */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${bgCard}`}>
+        <div className="activity-modal fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div role="dialog" aria-modal="true" aria-label="Aggiungi attività manuale" className={`activity-dialog w-full max-w-md rounded-2xl border p-6 space-y-4 ${bgCard}`}>
             <div className="flex items-center justify-between">
               <h3 className="font-extrabold text-lg">Aggiungi Attività Manuale</h3>
               <button
-                onClick={() => setShowAddModal(false)}
+                onClick={() => setShowAddModal(false)} aria-label="Chiudi aggiunta attività"
                 className="text-sm opacity-60 hover:opacity-100"
               >
                 ✕
