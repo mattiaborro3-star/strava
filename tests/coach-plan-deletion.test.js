@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildFreePlan,buildRacePlan,dateAfter} from '../shared/race-plan.js';
+import {cleanAccountState} from '../shared/account-state.js';
+import {recordCoachFeedback,reviewCoachPlan} from '../shared/coach-feedback.js';
+import {removeCoachPlan,raceCoachGoal,coachPlanDeletionIssue} from '../shared/coach-workspace.js';
+import {calendarPlans,chooseCalendarPlan,calendarDay} from '../shared/coach-calendar.js';
+const today='2026-12-21';
+const goal={targetDistance:'10K',targetTimeOrPace:'50 min',daysPerWeek:3,preferredDays:[1,3,6],preferredLongDay:6,raceDate:dateAfter(55,today),coachProfile:{weeklyKm:24,usualRuns:3,longestKm:10,qualityExperience:true,recoveryPattern:'normal'}};
+const raw=[{id:'race_a',name:'Mezza',date:dateAfter(83,today),distance:'Mezza maratona',target:'1h50',priority:'A'},{id:'race_b',name:'10K',date:dateAfter(38,today),distance:'10K',target:'48 min',priority:'B'}];
+const fixture=()=>cleanAccountState({goalConfig:goal,trainingPlan:buildFreePlan(goal,[],today),races:raw.map(r=>({...r,plan:buildRacePlan(r,[],{...goal,daysPerWeek:2,preferredDays:[1,6]},today)})),calendarPlanKey:'race_a'});
+test('removing the selected race plan keeps its race, draft, other plans and athlete data; calendar reflects removal',()=>{
+ const s=fixture(),old=structuredClone(s),original=s.races[0];
+ const result=removeCoachPlan(s,'race_a',today),stored=cleanAccountState(result);
+ assert.deepEqual(s,old);assert.equal(stored.calendarPlanKey,null);
+ assert.equal(stored.races.length,2);assert.equal(stored.races[0].plan,null);
+ assert.deepEqual(stored.races[1],s.races[1]);assert.deepEqual(stored.trainingPlan,s.trainingPlan);
+ assert.deepEqual(stored.goalConfig,s.goalConfig);assert.equal(stored.races[0].priority,original.priority);
+ assert.equal(stored.races[0].name,original.name);assert.equal(stored.races[0].date,original.date);
+ assert.equal(raceCoachGoal(stored.races[0],stored.goalConfig).daysPerWeek,2);
+ const entries=calendarPlans(stored.trainingPlan,stored.races);
+ assert.equal(entries.some(e=>e.key==='race_a'),false);assert.equal(chooseCalendarPlan(entries,stored.calendarPlanKey,today),null);
+ assert.ok(calendarDay(entries,stored.races,null,original.date).events.some(r=>r.id==='race_a'));
+});
+test('removing free plan keeps all races and preserves an unrelated calendar selection',()=>{
+ const s=fixture(),result=cleanAccountState(removeCoachPlan(s,'free',today));
+ assert.equal(result.trainingPlan,null);assert.deepEqual(result.races,s.races);assert.deepEqual(result.goalConfig,s.goalConfig);
+ assert.equal(result.calendarPlanKey,'race_a');assert.equal(chooseCalendarPlan(calendarPlans(result.trainingPlan,result.races),result.calendarPlanKey,today).key,'race_a');
+ const chosen=removeCoachPlan({...s,calendarPlanKey:'free'},'free',today);assert.equal(chosen.calendarPlanKey,null);
+ assert.throws(()=>removeCoachPlan(result,'free',today),/Non c’è un piano/);
+ assert.throws(()=>removeCoachPlan(s,'race_missing',today),/Non c’è un piano/);
+});
+test('a stop remains protected, and deleting another plan cannot clear it',()=>{
+ const s=fixture(),p=s.races[0].plan,w=p.weeks[0].workouts.find(w=>w.distanceKm>0&&w.type!=='Gara');
+ s.races[0].plan=recordCoachFeedback(p,w.id,{status:'partial',recovery:'stop',rpe:9,actualKm:1},w.date);
+ assert.match(coachPlanDeletionIssue(s.races[0].plan,w.date),/interruzione/);
+ assert.throws(()=>removeCoachPlan(s,'race_a',w.date),/interruzione/);
+ const result=removeCoachPlan(s,'free',w.date);
+ assert.equal(reviewCoachPlan(result.races[0].plan,w.date).mode,'pause');
+});

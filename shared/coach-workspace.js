@@ -1,3 +1,5 @@
+import {reviewCoachPlan} from './coach-feedback.js';
+
 // The free plan and each competition have distinct storage, with one shared
 // manually declared athlete profile. A saved plan retains its own snapshot.
 export function separateCoachPlans(state, defaultEndDate) {
@@ -70,4 +72,25 @@ export function coachPlanProgress(plan) {
 export function overlappingCoachPlans(plans,today) {
   const active=plans.filter(p=>p&&p.raceDate>=today);
   return active.some((p,i)=>active.slice(i+1).some(q=>Math.max(0,Date.parse(p.startDate),Date.parse(q.startDate),Date.parse(today))<=Math.min(Date.parse(p.raceDate),Date.parse(q.raceDate))));
+}
+
+// Deleting one programme must not remove its competition, shared profile,
+// other plans, or silently clear an unresolved stop affecting safe training.
+export function coachPlanDeletionIssue(plan,today) {
+  if(!plan)return 'Non c’è un piano da eliminare.';
+  if(reviewCoachPlan(plan,today).mode==='pause')return 'Prima di eliminare questo piano, rivaluta il feedback di interruzione. L’eliminazione non può autorizzare la ripresa degli allenamenti.';
+  return null;
+}
+export function removeCoachPlan(state,key,today) {
+  const race=key==='free'?null:state.races.find(r=>r.id===key);
+  const plan=key==='free'?state.trainingPlan:race?.plan;
+  if(plan&&(key==='free'?plan.raceId:plan.raceId!==key))throw new Error('Il piano non appartiene a questo obiettivo.');
+  const issue=coachPlanDeletionIssue(plan,today);
+  if(issue)throw new Error(issue);
+  const calendarPlanKey=state.calendarPlanKey===key?null:state.calendarPlanKey;
+  if(key==='free')return {...state,trainingPlan:null,calendarPlanKey};
+  // Preserve the saved draft; for older race plans without a separate draft,
+  // copy their settings before discarding the historical plan snapshot.
+  const races=race.coachGoal?state.races:setRaceCoachGoal(state.races,key,raceCoachGoal(race,state.goalConfig),state.goalConfig);
+  return {...state,races:setRaceCoachPlan(races,key,null),calendarPlanKey};
 }
