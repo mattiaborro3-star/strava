@@ -33,6 +33,8 @@ export default function CoachCalendar({entries,primary,races,today,paused,paused
  const [selectedDate,setSelectedDate]=useState(today);
  const [view,setView]=useState('week');
  const [showOthers,setShowOthers]=useState(false);
+ const [showAllRaces,setShowAllRaces]=useState(false);
+ const upcoming=[...races].filter(r=>r.date>=today).sort((a,b)=>a.date.localeCompare(b.date));
  const [feedbackOpen,setFeedbackOpen]=useState(false);
  const [moving,setMoving]=useState(false);
  const [destination,setDestination]=useState('');
@@ -63,6 +65,7 @@ export default function CoachCalendar({entries,primary,races,today,paused,paused
     {entries.length>1&&!primary&&<div className="mt-3 text-xs rounded-xl p-3 border border-amber-500/40 text-amber-500">Hai più piani: scegli quello da seguire. {suggested&&<button type="button" onClick={()=>onSelect(suggested.key)} className="underline font-bold">Usa {suggested.name} (priorità A)</button>}</div>}
     {primary&&entries.length>1&&<div className="flex flex-wrap gap-2 items-center justify-between mt-3"><p className={`text-xs ${textMuted}`}>Segui un solo piano: non sommare gli allenamenti degli altri.</p><label className="text-xs font-bold flex items-center gap-2"><input type="checkbox" checked={showOthers} onChange={e=>setShowOthers(e.target.checked)} className="accent-[#FC4C02]"/>Mostra alternative</label></div>}
   </div>
+  {upcoming.length>0&&<section className={`border rounded-2xl p-4 ${bgCard} space-y-2`}><div className="flex items-center justify-between gap-2"><h3 className="font-bold text-sm flex items-center gap-2"><Flag className="w-4 h-4 text-purple-400"/>Prossime gare ({upcoming.length})</h3>{upcoming.length>3&&<button type="button" onClick={()=>setShowAllRaces(x=>!x)} className="text-xs font-bold text-[#FC4C02]">{showAllRaces?'Mostra meno':'Mostra tutte'}</button>}</div><div className="space-y-1">{(showAllRaces?upcoming:upcoming.slice(0,3)).map(r=><button type="button" key={r.id} onClick={()=>{setSelectedDate(r.date);setView('week')}} className={`w-full rounded-lg border ${bgSubCard} px-3 py-2 flex items-center gap-3 text-left`}><span className="text-xs font-bold text-purple-400 shrink-0">{dateLabel(r.date,{day:'2-digit',month:'short',year:'2-digit'})}</span><span className="text-xs font-bold flex-1 min-w-0 break-words">{r.name} <span className={`font-normal ${textMuted}`}>· {r.distance}</span></span>{r.priority&&<span className="text-xs font-bold text-[#FC4C02]">{r.priority}</span>}<ChevronRight className="w-4 h-4 shrink-0"/></button>)}</div></section>}
   {paused&&<div className="p-3 rounded-xl border border-amber-500/50 text-amber-500 text-xs flex items-start gap-2"><AlertCircle className="w-4 h-4 shrink-0"/><div>Interruzione segnalata. Sospendi tutte le sedute e rivaluta la situazione prima di riprendere.{pausedEntries?.length>0&&<button type="button" className="underline font-bold block mt-1" onClick={()=>onOpen(pausedEntries[0].key,today)}>Apri piano interessato</button>}</div></div>}
   <section className={`p-4 sm:p-5 rounded-2xl border ${bgCard} space-y-4`}>
     <div className="flex flex-wrap items-center justify-between gap-3">

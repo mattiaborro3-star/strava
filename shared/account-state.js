@@ -31,16 +31,25 @@ function cleanPlan(p){
   if (!p || !['manual','independent','profile'].includes(p.inputSource) || !['automatic','local'].includes(p.source) || !date(p.startDate) || !date(p.raceDate)) return null;
   const weeks=arr(p.weeks,105).filter(w=>w&&typeof w==='object').map(w=>({weekNumber:finite(w.weekNumber,1,105),theme:text(w.theme),totalKm:finite(w.totalKm,0,500),
     workouts:arr(w.workouts,7).filter(a=>a&&typeof a==='object').map(a=>({id:text(a.id,150),date:date(a.date),day:text(a.day,40),type:text(a.type,40),title:text(a.title),distanceOrDuration:text(a.distanceOrDuration),
-       ...(typeof a.distanceKm==='number' && Number.isFinite(a.distanceKm) ? {distanceKm:finite(a.distanceKm,0,500)}:{}), targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed),...(p.inputSource==='profile'&&cleanWorkoutFeedback(a.feedback)?{feedback:cleanWorkoutFeedback(a.feedback)}:{})}))}));
+       ...(typeof a.distanceKm==='number' && Number.isFinite(a.distanceKm) ? {distanceKm:finite(a.distanceKm,0,500)}:{}), targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed),...(Array.isArray(p.seasonRaces)&&a.seasonLocked?{seasonLocked:true}:{}),...(Array.isArray(p.seasonRaces)&&/^race_[A-Za-z0-9_-]+$/.test(String(a.seasonRaceId||''))?{seasonRaceId:text(a.seasonRaceId,100)}:{}),...(p.inputSource==='profile'&&cleanWorkoutFeedback(a.feedback)?{feedback:cleanWorkoutFeedback(a.feedback)}:{})}))}));
   return {source:p.source,inputSource:p.inputSource,raceId:/^race_/.test(String(p.raceId||''))?text(p.raceId,100):null,raceName:text(p.raceName),
     startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,4500),estimatedRacePace:text(p.estimatedRacePace),weeks,...(p.inputSource==='profile'&&cleanCoachAdaptation(p.adaptation)?{adaptation:cleanCoachAdaptation(p.adaptation)}:{})};
+}
+function cleanSeasonPlan(p){
+  if(!p||p.raceId||p.inputSource!=='profile'||!Array.isArray(p.seasonRaces))return null;
+  const plan=cleanPlan(p);if(!plan)return null;
+  const seasonRaces=arr(p.seasonRaces,100).filter(r=>r&&/^race_[A-Za-z0-9_-]+$/.test(String(r.id))&&date(r.date)).map(r=>({id:text(r.id,100),name:text(r.name),date:date(r.date),distance:text(r.distance,40),target:text(r.target),priority:cleanRacePriority(r.priority)})).sort((a,b)=>a.date.localeCompare(b.date));
+  if(seasonRaces.length<2||new Set(seasonRaces.map(r=>r.id)).size!==seasonRaces.length||new Set(seasonRaces.map(r=>r.date)).size!==seasonRaces.length||seasonRaces.at(-1).date!==plan.raceDate)return null;
+  const events=plan.weeks.flatMap(w=>w.workouts).filter(w=>w.type==='Gara');
+  if(events.length!==seasonRaces.length||!seasonRaces.every(r=>events.some(w=>w.seasonRaceId===r.id&&w.date===r.date&&w.seasonLocked)))return null;
+  return {...plan,seasonRaces};
 }
 export function cleanAccountState(input={}){
   if(!input||typeof input!=='object')input={};
   return {activities:arr(input.activities,2000).filter(isIndependentActivity).map(cleanActivity).filter(a=>a.start_date && a.distance>0 && a.moving_time>0),
     shoes:arr(input.shoes,200).filter(isManualShoe).map(s=>({id:text(s.id,100),brand:text(s.brand,100),model:text(s.model,100),firstUse:date(s.firstUse),initialKm:finite(s.initialKm??s.km),lifespanKm:finite(s.lifespanKm||700,100,10000)})),
     races:arr(input.races,100).filter(r=>r && /^race_/.test(String(r.id)) && date(r.date)).map(r=>({id:text(r.id,100),name:text(r.name),date:date(r.date),distance:text(r.distance,40),target:text(r.target),priority:cleanRacePriority(r.priority),plan:cleanPlan(r.plan),...(r.coachGoal&&typeof r.coachGoal==='object'?{coachGoal:{...cleanGoal(r.coachGoal),raceId:text(r.id,100),raceName:text(r.name),raceDate:date(r.date),targetDistance:text(r.distance,40)||'10K',targetTimeOrPace:text(r.target),coachProfile:null}}:{})})),
-    goalConfig:cleanGoal(input.goalConfig),trainingPlan:cleanPlan(input.trainingPlan),calendarPlanKey:cleanPlanKey(input.calendarPlanKey),performanceRecords:cleanPerformanceRecords(input.performanceRecords)};
+    goalConfig:cleanGoal(input.goalConfig),trainingPlan:cleanPlan(input.trainingPlan),seasonPlan:cleanSeasonPlan(input.seasonPlan),calendarPlanKey:cleanPlanKey(input.calendarPlanKey),performanceRecords:cleanPerformanceRecords(input.performanceRecords)};
 }
 export function legacyState(storage, athleteName){
   try{

@@ -82,13 +82,14 @@ export function coachPlanDeletionIssue(plan,today) {
   return null;
 }
 export function removeCoachPlan(state,key,today) {
-  const race=key==='free'?null:state.races.find(r=>r.id===key);
-  const plan=key==='free'?state.trainingPlan:race?.plan;
-  if(plan&&(key==='free'?plan.raceId:plan.raceId!==key))throw new Error('Il piano non appartiene a questo obiettivo.');
+  const race=key==='free'||key==='season'?null:state.races.find(r=>r.id===key);
+  const plan=key==='free'?state.trainingPlan:key==='season'?state.seasonPlan:race?.plan;
+  if(plan&&(key==='free'?plan.raceId:key==='season'?plan.raceId||!plan.seasonRaces?.length:plan.raceId!==key))throw new Error('Il piano non appartiene a questo obiettivo.');
   const issue=coachPlanDeletionIssue(plan,today);
   if(issue)throw new Error(issue);
   const calendarPlanKey=state.calendarPlanKey===key?null:state.calendarPlanKey;
   if(key==='free')return {...state,trainingPlan:null,calendarPlanKey};
+  if(key==='season')return {...state,seasonPlan:null,calendarPlanKey};
   // Preserve the saved draft; for older race plans without a separate draft,
   // copy their settings before discarding the historical plan snapshot.
   const races=race.coachGoal?state.races:setRaceCoachGoal(state.races,key,raceCoachGoal(race,state.goalConfig),state.goalConfig);

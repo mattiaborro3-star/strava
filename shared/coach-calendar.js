@@ -2,7 +2,7 @@
 // plans, never on Strava activities or aggregated Strava data.
 import {reviewCoachPlan} from './coach-feedback.js';
 const DAY=86400000;
-export const cleanPlanKey=value=>value==='free'||typeof value==='string'&&/^race_[A-Za-z0-9_-]{1,95}$/.test(value)?value:null;
+export const cleanPlanKey=value=>(value==='free'||value==='season')||typeof value==='string'&&/^race_[A-Za-z0-9_-]{1,95}$/.test(value)?value:null;
 export const cleanRacePriority=value=>['A','B','C'].includes(value)?value:'';
 export const priorityText=value=>({A:'Gara principale',B:'Gara secondaria',C:'Gara di preparazione'}[value]||'Non assegnata');
 export const validCalendarDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T00:00:00Z'))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
@@ -23,9 +23,10 @@ export function shiftCalendarMonth(date,n){
   const d=new Date(ms(date.slice(0,7)+'-01'));d.setUTCMonth(d.getUTCMonth()+n);
   return iso(d.getTime());
 }
-export function calendarPlans(freePlan,races){
+export function calendarPlans(freePlan,races,seasonPlan=null){
   const entries=[
     ...(freePlan&&!freePlan.raceId?[{key:'free',name:'Piano libero',priority:'',plan:freePlan}]:[]),
+    ...(seasonPlan?.seasonRaces?.length?[{key:'season',name:'Piano stagionale',priority:'',plan:seasonPlan}]:[]),
     ...races.filter(r=>r.plan?.raceId===r.id).map(r=>({key:r.id,name:r.name,priority:cleanRacePriority(r.priority),race:r,plan:r.plan}))
   ];
   return entries.map(e=>({...e,byDate:new Map(allWorkouts(e.plan).map(w=>[w.date,w]))}));
@@ -46,13 +47,14 @@ const allWorkouts=plan=>(plan?.weeks||[]).flatMap(w=>w.workouts||[]);
 export function workoutOn(plan,date){return allWorkouts(plan).find(w=>w.date===date)||null;}
 export function calendarDay(entries,races,primaryKey,date){
   const primary=entries.find(x=>x.key===primaryKey);
+  const main=primary?.byDate?.get(date)||workoutOn(primary?.plan,date);
   return {
-    main:primary?.byDate?.get(date)||workoutOn(primary?.plan,date),
+    main,
     alternatives:entries.filter(e=>e.key!==primaryKey).flatMap(e=>{
       const w=e.byDate?.get(date)||workoutOn(e.plan,date);
       return w&&w.type!=='Riposo'&&w.type!=='Gara'?[{key:e.key,name:e.name,workout:w}]:[];
     }),
-    events:races.filter(r=>r.date===date&&r.id!==primaryKey)
+    events:races.filter(r=>r.date===date&&r.id!==primaryKey&&!(main?.type==='Gara'&&main.seasonRaceId===r.id))
   };
 }
 export function calendarWeekSummary(plan,date,today){
@@ -82,6 +84,7 @@ export function moveWorkoutIssue(plan,from,to,today,paused=false){
   const a=week?.workouts.find(w=>w.date===from),b=week?.workouts.find(w=>w.date===to);
   if(!a||!b||!isCalendarRun(a)||b.type!=='Riposo'||a.completed||a.feedback||b.completed||b.feedback)
     return 'Puoi spostare solo una corsa non svolta su un giorno di riposo della stessa settimana di piano.';
+  if(a.seasonLocked||b.seasonLocked)return 'Le sedute di scarico e recupero stagionale restano protette. Sposta solo allenamenti delle settimane ordinarie.';
   if(to>=plan.raceDate||(plan.raceId&&to>=shiftCalendarDate(plan.raceDate,-1)))return 'Non modificare la data finale né il riposo prima della gara.';
   const before=new Map(allWorkouts(plan).map(w=>[w.date,w]));
   const after=new Map(before);
