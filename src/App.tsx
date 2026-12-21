@@ -4,7 +4,12 @@ import {readMetric} from '../shared/strava-display.js';
 import { cleanAccountState, isIndependentActivity, isDeviceActivity, isManualShoe, legacyState, clearLegacy } from '../shared/account-state.js';
 import { importDeviceFile, mergeIndependentImports } from '../shared/device-import.js';
 import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
-import { localDate, daysUntilRace, goalForRace, buildRacePlan, dateAfter, preparationWindow, buildFreePlan } from '../shared/race-plan.js';
+import { coachProfileIssue } from '../shared/coach-profile.js';
+import {COACH_EVIDENCE} from '../shared/coach-evidence.js';
+import {recordCoachFeedback,reviewCoachPlan,proposeCoachAdaptation} from '../shared/coach-feedback.js';
+import {CoachFeedbackForm,FeedbackSummary} from './CoachFeedback';
+import {CoachOverview,ExampleCoach} from './CoachOverview';
+import { localDate, daysUntilRace, goalForRace, buildRacePlan, dateAfter, preparationWindow, buildFreePlan, requiresCoachProfile, hasRoadCoach } from '../shared/race-plan.js';
 import {
   Activity,
   Calendar,
@@ -128,7 +133,7 @@ async function apiJson(response) {
 }
 
 function PrivacyInfo(){
-  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività indipendenti (manuali o file originali del dispositivo), le scarpe manuali, le gare e i piani da questi dati.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
+  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività indipendenti (manuali o file originali del dispositivo), le scarpe manuali, le gare, il profilo di allenamento dichiarato, i piani e i feedback facoltativi sulle sedute. Il coach non usa le attività Strava e non invia il profilo a modelli AI esterni.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
 }
 async function accountRequest(path,id,body){
   const res=await fetch(path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:{'X-RunCoach-Account':String(id),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -212,8 +217,10 @@ function AccountDashboard({account,onSessionLost}) {
   // Stato Generatore Piano AI
   const [goalConfig, setGoalConfig] = useState(() => ({
     targetDistance: '10K',
-    targetTimeOrPace: 'Sotto i 42:00 (Passo 4:12 min/km)',
+    targetTimeOrPace: '',
     daysPerWeek: 4,
+    preferredDays: [] as number[],
+    preferredLongDay: null as number | null,
     focus: 'Velocità e soglia anaerobica',
     maxHr: 190,
     ...initial.goalConfig,
@@ -226,6 +233,11 @@ function AccountDashboard({account,onSessionLost}) {
   const [trainingPlan,setTrainingPlan]=useState(initial.trainingPlan||null);
   const isGeneratingPlan=false;
   const [planError,setPlanError]=useState(null);
+  const [feedbackOpenId,setFeedbackOpenId]=useState(null);
+  const coachToday=localDate();
+  const coachReview=useMemo(()=>reviewCoachPlan(trainingPlan,coachToday),[trainingPlan,coachToday]);
+  const coachProposal=useMemo(()=>proposeCoachAdaptation(trainingPlan,coachToday),[trainingPlan,coachToday]);
+  const coachPaused=trainingPlan?.inputSource==='profile'&&coachReview.mode==='pause';
   const [expandedWeek,setExpandedWeek]=useState(1);
   const [cloudStatus,setCloudStatus]=useState('saved');
   const [cloudError,setCloudError]=useState('');
@@ -452,15 +464,35 @@ function AccountDashboard({account,onSessionLost}) {
 
   const realActivities = () => activities.filter(isIndependentActivity);
 
+  const hasSavedFeedback=plan=>Boolean(plan?.weeks?.some(w=>w.workouts?.some(x=>x.feedback)));
+  const canReplaceCoachPlan=(plan)=>{
+    if(coachPaused || reviewCoachPlan(plan,coachToday).mode==='pause'){
+      triggerNotice('error','Prima di creare un nuovo piano rivaluta il feedback di interruzione. Il coach non può autorizzare la ripresa.');
+      return false;
+    }
+    return !hasSavedFeedback(plan)||window.confirm('Rigenerare il piano sostituisce le sedute e i feedback di quel piano. Vuoi continuare? Per mantenerli, usa la valutazione del recupero.');
+  };
+  const racePlanWithSource = (race, goal, previous = null) => {
+    const plan = buildRacePlan(race,realActivities(),goal,localDate(),previous);
+    return {...plan,inputSource:plan.inputSource || (realActivities().some(isDeviceActivity)?'independent':'manual')};
+  };
   const showRacePlan = (race, regenerate = false) => {
     try {
-      const goal = goalForRace(race, goalConfig);
-      const plan = !regenerate && race.plan ? race.plan : {...buildRacePlan(race, realActivities(), goal, localDate(), race.plan),inputSource:realActivities().some(isDeviceActivity)?'independent':'manual'};
+      const goal = goalForRace(race,goalConfig);
+      if(coachPaused&&race.id!==trainingPlan?.raceId){triggerNotice('error','Rivaluta il feedback di interruzione nel piano attivo prima di cambiare programma.');return;}
+      if((regenerate||!race.plan)&&!canReplaceCoachPlan(race.plan)) return;
+      setFeedbackOpenId(null);
       setGoalConfig(goal);
-      setTrainingPlan(plan);
-      setPlanError(null);
       setExpandedWeek(1);
       setActiveTab('planner');
+      if ((regenerate || !race.plan) && requiresCoachProfile(goal)) {
+        setTrainingPlan(race.plan || null);
+        setPlanError(coachProfileIssue(goal.coachProfile));
+        return;
+      }
+      const plan = !regenerate && race.plan ? race.plan : racePlanWithSource(race,goal,race.plan);
+      setTrainingPlan(plan);
+      setPlanError(null);
       if (regenerate || !race.plan) triggerNotice('success', 'Piano e consigli creati per la gara.');
     } catch (error) { triggerNotice('error', error.message); }
   };
@@ -470,16 +502,19 @@ function AccountDashboard({account,onSessionLost}) {
     if (!newRace.name.trim() || !newRace.date) return;
     try {
       const race = { ...newRace, name:newRace.name.trim(), id:`race_${Date.now()}` };
-      const goal = goalForRace(race, goalConfig);
-      const plan = {...buildRacePlan(race, realActivities(), goal),inputSource:realActivities().some(isDeviceActivity)?'independent':'manual'};
+      const goal = goalForRace(race,goalConfig);
+      const needsProfile = requiresCoachProfile(goal)||coachPaused;
+      const plan = needsProfile ? null : racePlanWithSource(race,goal);
       setRaces(prev => [...prev, { ...race, plan }].sort((a,b)=>a.date.localeCompare(b.date)));
+      if(coachPaused){setNewRace({name:'',date:'',distance:'10K',target:''});triggerNotice('success','Gara salvata senza piano. Rivaluta prima il feedback di interruzione.');return;}
+      setFeedbackOpenId(null);
       setGoalConfig(goal);
       setTrainingPlan(plan);
-      setPlanError(null);
+      setPlanError(needsProfile ? coachProfileIssue(goal.coachProfile) : null);
       setExpandedWeek(1);
       setActiveTab('planner');
       setNewRace({ name:'', date:'', distance:'10K', target:'' });
-      triggerNotice('success', 'Gara salvata. Piano e consigli pronti!');
+      triggerNotice('success', needsProfile ? 'Gara salvata. Completa il profilo atleta per creare il piano.' : 'Gara salvata. Piano e consigli pronti!');
     } catch (error) { triggerNotice('error', error.message); }
   };
 
@@ -573,10 +608,26 @@ function AccountDashboard({account,onSessionLost}) {
   // ==========================================================================
   // GENERAZIONE LOCALE DEL PIANO
   // ==========================================================================
+  const updateCoachProfile=(field,value)=>setGoalConfig(p=>({...p,coachProfile:{...(p.coachProfile || {}),[field]:value}}));
   const generateAITrainingPlan=()=>{
+    if(!canReplaceCoachPlan(trainingPlan))return;
+    setFeedbackOpenId(null);
     setPlanError(null);
-    try{const plan=buildFreePlan(goalConfig,realActivities());setTrainingPlan(plan);setExpandedWeek(1);triggerNotice('success','Piano automatico creato.');}
+    try{if(requiresCoachProfile(goalConfig))throw new Error(coachProfileIssue(goalConfig.coachProfile));const plan=buildFreePlan(goalConfig,realActivities());setTrainingPlan(plan);setExpandedWeek(1);triggerNotice('success','Piano automatico creato.');}
     catch(e){setPlanError(e.message);}
+  };
+
+  const saveCoachFeedback=(workoutId,value)=>{
+    try{
+      const updated=recordCoachFeedback(trainingPlan,workoutId,value,coachToday);
+      setTrainingPlan(updated);setFeedbackOpenId(null);setPlanError(null);
+      triggerNotice('success','Feedback salvato. Controlla la valutazione prima della prossima seduta.');
+    }catch(e){setPlanError(e.message);}
+  };
+  const applyCoachProposal=()=>{
+    if(!coachProposal)return;
+    setTrainingPlan(coachProposal.plan);
+    triggerNotice('success','Aggiornati i prossimi sette giorni. Rivaluta prima di continuare.');
   };
 
   // Toggle completamento singolo allenamento
@@ -601,7 +652,7 @@ function AccountDashboard({account,onSessionLost}) {
   // ESPORTAZIONE TABELLA IN CSV E CALENDARIO (.ICS)
   // ==========================================================================
   const handleExportPlanCSV = () => {
-    if (!trainingPlan) return;
+    if (!trainingPlan || coachPaused) return;
     const headers = [
       'Settimana',
       'Giorno',
@@ -643,7 +694,7 @@ function AccountDashboard({account,onSessionLost}) {
   };
 
   const handleExportPlanICS = () => {
-    if (!trainingPlan) return;
+    if (!trainingPlan || coachPaused) return;
     let icsLines = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -1345,13 +1396,13 @@ function AccountDashboard({account,onSessionLost}) {
                   <div>
                     <h2 className="font-extrabold text-base">{goalConfig.raceId ? 'Obiettivo gara' : 'Configura piano'}</h2>
                     <p className={`text-xs ${textMuted}`}>
-                      {goalConfig.raceId ? goalConfig.raceName : `Basato sulle tue ${activities.filter(isIndependentActivity).length} corse indipendenti`}
+                      {goalConfig.raceId ? goalConfig.raceName : 'Disponibilità e livello di partenza'}
                     </p>
                   </div>
                 </div>
 
                 {goalConfig.raceId && <div className={`p-3 rounded-xl border text-sm ${bgSubCard}`}><div className="font-bold">{goalConfig.targetDistance} · {formatDateIT(goalConfig.raceDate+'T12:00:00')}</div><div className={`text-xs mt-1 ${textMuted}`}>{goalConfig.targetTimeOrPace || 'Nessun tempo obiettivo'} · {preparation?.remainingDays ?? 0} giorni alla gara</div><button type="button" className="text-xs text-[#FC4C02] font-bold mt-2" onClick={()=>setGoalConfig(p=>({...p,raceId:null,raceName:null}))}>Crea invece un piano libero</button></div>}
-                <p className={`text-xs ${textMuted}`}>Il piano viene calcolato localmente dalle corse manuali o importate dal dispositivo, non dai dati Strava.</p>
+                <p className={`text-xs ${textMuted}`}>Il nuovo coach usa il profilo di allenamento che dichiari tu; non elabora le corse sincronizzate da Strava.</p>
                 {/* Distanza Target */}
                 {!goalConfig.raceId && <><div>
                   <label className="block text-xs font-bold mb-1.5">Distanza Gara Obiettivo</label>
@@ -1384,7 +1435,7 @@ function AccountDashboard({account,onSessionLost}) {
                     onChange={(e) =>
                       setGoalConfig({ ...goalConfig, targetTimeOrPace: e.target.value })
                     }
-                    placeholder="Es. 10K sotto i 42 minuti o 4:15 min/km"
+                    placeholder="Es. 1h50, 50 min o 5:13 min/km"
                     className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none transition ${inputBg}`}
                   />
                 </div>
@@ -1411,10 +1462,12 @@ function AccountDashboard({account,onSessionLost}) {
                     <select
                       value={goalConfig.daysPerWeek}
                       onChange={(e) =>
-                        setGoalConfig({ ...goalConfig, daysPerWeek: Number(e.target.value) })
+                        setGoalConfig({ ...goalConfig, daysPerWeek: Number(e.target.value), preferredDays: [], preferredLongDay: null })
                       }
                       className={`w-full px-3 py-2.5 rounded-xl border text-sm outline-none ${inputBg}`}
                     >
+                      <option value={1}>1 giorno / sett.</option>
+                      <option value={2}>2 giorni / sett.</option>
                       <option value={3}>3 giorni / sett.</option>
                       <option value={4}>4 giorni / sett.</option>
                       <option value={5}>5 giorni / sett.</option>
@@ -1422,6 +1475,41 @@ function AccountDashboard({account,onSessionLost}) {
                     </select>
                   </div>
                 </div>
+
+                {hasRoadCoach(goalConfig.targetDistance) && <div className={`space-y-2 rounded-xl border p-3 ${bgSubCard}`}>
+                  <div className="flex items-center justify-between gap-2"><h3 className="text-sm font-bold">Giorni di corsa</h3><button type="button" className="text-[#FC4C02] text-xs font-bold" onClick={()=>setGoalConfig({...goalConfig,preferredDays:[],preferredLongDay:null})}>Automatico</button></div>
+                  <div className="grid grid-cols-7 gap-1">
+                    {[1,2,3,4,5,6,0].map((day,i)=>{const days=goalConfig.preferredDays??[],active=days.includes(day);return <button key={day} type="button" aria-pressed={active} disabled={!active&&days.length>=goalConfig.daysPerWeek} onClick={()=>setGoalConfig({...goalConfig,preferredDays:active?days.filter(d=>d!==day):[...days,day],preferredLongDay:active&&goalConfig.preferredLongDay===day?null:goalConfig.preferredLongDay})} className={`text-xs font-bold py-2 rounded-lg border disabled:opacity-40 ${active?'bg-[#FC4C02] text-white border-[#FC4C02]':inputBg}`}>{['L','Ma','Me','G','V','S','D'][i]}</button>})}
+                  </div>
+                  <p className={`text-xs ${textMuted}`}>{(goalConfig.preferredDays??[]).length? `Selezionati ${goalConfig.preferredDays.length} di ${goalConfig.daysPerWeek}. Scegli tutti i giorni desiderati.`:'Nessuna preferenza: distribuzione automatica.'} La gara mantiene la sua data.</p>
+                  {(goalConfig.preferredDays??[]).length>0&&<label className="text-xs font-bold block">Giorno del lungo<select value={goalConfig.preferredLongDay??''} onChange={e=>setGoalConfig({...goalConfig,preferredLongDay:e.target.value===''?null:Number(e.target.value)})} className={`mt-1 w-full p-2 rounded-lg border font-normal ${inputBg}`}><option value="">Automatico</option>{[1,2,3,4,5,6,0].filter(d=>goalConfig.preferredDays.includes(d)).map(d=><option key={d} value={d}>{['Domenica','Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato'][d]}</option>)}</select></label>}
+                </div>}
+
+                {hasRoadCoach(goalConfig.targetDistance) && <div className={`space-y-3 rounded-xl border p-3 ${bgSubCard}`}>
+                  <div>
+                    <h3 className="text-sm font-bold">Profilo atleta</h3>
+                    <p className={`text-xs mt-1 ${textMuted}`}>Inserisci le abitudini effettive delle ultime quattro settimane. Il profilo si conserva nel tuo account; aggiornalo quando il livello cambia.</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      ['weeklyKm','Km medi / settimana','0','180','0.5','Es. 24'],
+                      ['usualRuns','Uscite abituali / sett.','0','7','1','Es. 3'],
+                      ['longestKm','Lungo recente (km)','0','100','0.5','Es. 10']
+                    ].map(([field,label,min,max,step,placeholder])=><label key={field} className="text-xs font-bold">{label}<input type="number" min={min} max={max} step={step} placeholder={placeholder} value={goalConfig.coachProfile?.[field] ?? ''} onChange={e=>updateCoachProfile(field,e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>)}
+                    <label className="text-xs font-bold">Età (facoltativa)<input type="number" min="1" max="120" step="1" placeholder="Anni" value={goalConfig.coachProfile?.ageYears??''} onChange={e=>updateCoachProfile('ageYears',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
+                    <label className="text-xs font-bold">Peso (facoltativo)<input type="number" min="25" max="300" step="0.1" placeholder="Kg" value={goalConfig.coachProfile?.weightKg??''} onChange={e=>updateCoachProfile('weightKg',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
+                    <label className="text-xs font-bold col-span-2">Recupero abituale<select value={goalConfig.coachProfile?.recoveryPattern??'unknown'} onChange={e=>updateCoachProfile('recoveryPattern',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="normal">Mi riprendo bene tra le uscite</option><option value="slow">Mi serve più tempo per recuperare</option><option value="returning">Sto riprendendo dopo una pausa</option></select></label>
+                    <label className="text-xs font-bold col-span-2">Peso e risposta al carico (facoltativo)<select value={goalConfig.coachProfile?.massLoadContext??'unknown'} onChange={e=>updateCoachProfile('massLoadContext',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="stable">Situazione stabile</option><option value="changed_no_difference">Peso variato, corsa percepita invariata</option><option value="changed_more_demanding">Peso variato, corsa percepita più impegnativa</option></select><span className={`font-normal block mt-1 ${textMuted}`}>Età e peso sono dati facoltativi salvati con il profilo. Il ritmo dipende dalla preparazione effettiva; nessun peso ideale o obiettivo di dimagrimento.</span></label>
+                    <label className="text-xs font-bold">Passo facile (facoltativo)<input type="text" placeholder="Es. 6:00" value={goalConfig.coachProfile?.easyPace ?? ''} onChange={e=>updateCoachProfile('easyPace',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
+                    <label className="text-xs font-bold">Distanza di riferimento<select value={goalConfig.coachProfile?.referenceDistance??10} onChange={e=>updateCoachProfile('referenceDistance',Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value={5}>5 km</option><option value={10}>10 km</option></select></label>
+                    <label className="text-xs font-bold">Tempo recente (minuti)<input type="number" min={(goalConfig.coachProfile?.referenceDistance??10)===5?13:25} max={(goalConfig.coachProfile?.referenceDistance??10)===5?90:150} step="0.1" placeholder="Facoltativo" value={(goalConfig.coachProfile?.referenceDistance??10)===5?goalConfig.coachProfile?.recent5kMinutes??'':goalConfig.coachProfile?.recent10kMinutes??''} onChange={e=>updateCoachProfile((goalConfig.coachProfile?.referenceDistance??10)===5?'recent5kMinutes':'recent10kMinutes',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
+                    <label className="text-xs font-bold col-span-2">Tipo di prestazione<select value={goalConfig.coachProfile?.referenceEffort??'unknown'} onChange={e=>updateCoachProfile('referenceEffort',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="controlled">Allenamento controllato</option><option value="race">Gara o test recente a sforzo competitivo</option></select><span className={`font-normal block mt-1 ${textMuted}`}>Solo una gara/test confermato permette di stimare un'equivalenza teorica.</span></label>
+                    <label className="text-xs font-bold col-span-2">Data della prestazione (facoltativa)<input type="date" max={coachToday} value={goalConfig.coachProfile?.referenceDate??''} onChange={e=>updateCoachProfile('referenceDate',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
+                    <label className="col-span-2 flex gap-2 items-start text-xs"><input type="checkbox" checked={Boolean(goalConfig.coachProfile?.qualityExperience)} onChange={e=>updateCoachProfile('qualityExperience',e.target.checked)} className="mt-0.5 accent-[#FC4C02]"/>Sono già abituato a medi, ripetute o altri lavori di qualità.</label>
+                  </div>
+                  <p className={`text-xs ${textMuted}`}>Il carico non è una prescrizione medica. Se hai dolore o stai riprendendo dopo uno stop, non usare un piano specifico senza prima valutare il recupero.</p>
+                </div>}
+                {!hasRoadCoach(goalConfig.targetDistance) && <p className={`text-xs ${textMuted}`}>Per maratona e trail resta per ora la logica conservativa precedente: il nuovo motore è in sperimentazione per 5K, 10K e mezza su strada.</p>}
 
                 {/* Focus Specifico */}
                 {!goalConfig.raceId && <><div>
@@ -1504,8 +1592,7 @@ function AccountDashboard({account,onSessionLost}) {
                   <h3 className="text-xl font-extrabold">Nessuna tabella generata</h3>
                   <p className={`text-sm ${textMuted} max-w-md mt-2 mb-6`}>
                     Imposta il tuo obiettivo (es. 10K sotto i 42 minuti o Mezza Maratona) e lascia
-                    che il generatore consideri le tue attività indipendenti per costruire un
-                    programma su misura.
+                    che il coach costruisca un programma su misura in base al tuo profilo e al tempo disponibile.
                   </p>
                   <button
                     onClick={() => { const race=races.find(r=>r.id===goalConfig.raceId); if(race) showRacePlan(race,true); else generateAITrainingPlan(); }}
@@ -1518,18 +1605,18 @@ function AccountDashboard({account,onSessionLost}) {
                 </div>
               )}
 
+              {!trainingPlan && !isGeneratingPlan && <ExampleCoach bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted}/> }
+
               {isGeneratingPlan && (
                 <div
                   className={`p-12 rounded-2xl border text-center flex flex-col items-center justify-center min-h-[420px] ${bgCard}`}
                 >
                   <RefreshCw className="w-10 h-10 text-[#FC4C02] animate-spin mb-4" />
                   <h3 className="text-lg font-extrabold">
-                    Elaborazione Fisiologica e Calcolo Ritmi in corso...
+                    Costruzione del piano in corso...
                   </h3>
                   <p className={`text-xs ${textMuted} max-w-md mt-2`}>
-                    Il generatore sta valutando il tuo passo medio indipendente ({analytics.avgPaceFormatted}{' '}
-                    min/km), le zone cardiache e il carico ACWR ({analytics.acwr}) per strutturare
-                    le settimane di carico e scarico.
+                    Il coach sta organizzando le sedute, il recupero e il calendario in base al profilo.
                   </p>
                 </div>
               )}
@@ -1552,12 +1639,13 @@ function AccountDashboard({account,onSessionLost}) {
                         <h2 className="text-xl sm:text-2xl font-extrabold">
                           {trainingPlan.planTitle}
                         </h2>
-                        {trainingPlan.source!=='automatic' && trainingPlan.startDate && <p className={`text-xs mt-1 ${textMuted}`}>Passo gara stimato: {trainingPlan.estimatedRacePace}</p>}
+                        {trainingPlan.startDate && <p className={`text-xs mt-1 ${textMuted}`}>Passo gara stimato: {trainingPlan.estimatedRacePace}</p>}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           onClick={handleExportPlanCSV}
+                          disabled={coachPaused}
                           className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${bgSubCard} hover:border-[#FC4C02]`}
                         >
                           <FileText className="w-3.5 h-3.5" />
@@ -1565,6 +1653,7 @@ function AccountDashboard({account,onSessionLost}) {
                         </button>
                         <button
                           onClick={handleExportPlanICS}
+                          disabled={coachPaused}
                           className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${bgSubCard} hover:border-[#FC4C02]`}
                         >
                           <Calendar className="w-3.5 h-3.5" />
@@ -1573,13 +1662,31 @@ function AccountDashboard({account,onSessionLost}) {
                       </div>
                     </div>
 
-                    {/* Analisi del Coach AI */}
+                    {trainingPlan.inputSource==='profile'&&<CoachOverview plan={trainingPlan} bgSubCard={bgSubCard} textMuted={textMuted}/>}
+
+                    {/* Analisi del Coach */}
                     <div className={`p-4 rounded-xl border text-xs sm:text-sm leading-relaxed ${bgSubCard}`}>
                       <span className="font-bold text-[#FC4C02] block mb-1">
                         {trainingPlan.source==='automatic'?'Consigli per la preparazione (piano automatico)':'Consigli per la preparazione:'}
                       </span>
                       {trainingPlan.coachAnalysis}
                     </div>
+
+                    {trainingPlan.inputSource==='profile'&&<details className={`rounded-xl border p-4 text-xs ${bgSubCard}`}>
+                      <summary className="cursor-pointer font-bold text-sm">Fonti e limiti del coach</summary>
+                      <p className={`mt-2 ${textMuted}`}>Ricerche e statistiche aggregate internazionali, non allenamenti individuali importati. Le regole del coach sono sperimentali e i risultati storici non indicano il tuo livello.</p>
+                      <ul className="space-y-3 mt-3">{COACH_EVIDENCE.map(study=><li key={study.id}><a href={study.url} target="_blank" rel="noreferrer" className="font-bold text-[#FC4C02] underline">{study.title}</a><p className={`mt-1 ${textMuted}`}>{study.description} {study.limitation}</p></li>)}</ul>
+                    </details>}
+                    {trainingPlan.inputSource==='profile'&&<div className={`p-4 rounded-xl border space-y-3 ${coachReview.mode==='pause'?'border-amber-500/60 bg-amber-500/5':bgSubCard}`}>
+                      <div><h3 className="font-bold text-sm">Valutazione del recupero</h3><p className={`text-xs sm:text-sm mt-1 ${textMuted}`}>{coachReview.message}</p></div>
+                      {trainingPlan.adaptation&&<p className="text-xs text-amber-500">Piano rivisto il {formatDateIT(trainingPlan.adaptation.appliedOn+'T12:00:00')}. Rivaluta prima di proseguire dal {formatDateIT(trainingPlan.adaptation.reviewOn+'T12:00:00')}; le settimane successive sono indicative, non un'autorizzazione a riprendere il carico.</p>}
+                      {coachProposal&&<div className="space-y-2 border-t border-slate-500/20 pt-3">
+                        <p className="text-sm font-bold">Proposta per i prossimi 7 giorni: {coachProposal.beforeKm.toLocaleString('it-IT')} → {coachProposal.afterKm.toLocaleString('it-IT')} km</p>
+                        <p className={`text-xs ${textMuted}`}>{coachProposal.affected} sedute future interessate; lo storico e la data della gara restano invariati. Applica solo se sei d'accordo.</p>
+                        <button type="button" onClick={applyCoachProposal} className="bg-[#FC4C02] text-white px-3 py-2 rounded-lg font-bold text-xs">Applica il recupero consigliato</button>
+                      </div>}
+                      {coachPaused&&<p className="text-xs text-amber-500 font-bold">Le sedute future e le esportazioni restano sospese finché il feedback di interruzione non viene rivalutato.</p>}
+                    </div>}
 
                     {/* Barra Progresso Completamento Piano */}
                     <div className="space-y-1.5">
@@ -1622,7 +1729,7 @@ function AccountDashboard({account,onSessionLost}) {
                                   Settimana {week.weekNumber}: {week.theme}
                                 </h3>
                                 <p className={`text-xs ${textMuted}`}>
-                                  Volume stimato: <strong>{week.totalKm} km</strong> •{' '}
+                                  {trainingPlan.inputSource==='profile' && week.workouts.some(w=>w.type==='Gara') ? <><span>Allenamento: <strong>{Number(week.workouts.filter(w=>w.type!=='Gara').reduce((n,w)=>n+(w.distanceKm||0),0).toFixed(1))} km</strong> + gara {week.workouts.find(w=>w.type==='Gara')?.distanceKm} km</span> • </> : <>Volume stimato: <strong>{week.totalKm} km</strong> • </>}
                                   {week.workouts.filter((w) => w.type.toLowerCase() !== 'riposo').length}{' '}
                                   allenamenti
                                 </p>
@@ -1698,7 +1805,10 @@ function AccountDashboard({account,onSessionLost}) {
                                         </p>
                                       </div>
 
-                                      {!isRest && (
+                                      {!isRest && trainingPlan.inputSource==='profile' && wo.type!=='Gara' ? (
+                                        wo.date<=coachToday ? <button type="button" onClick={()=>setFeedbackOpenId(feedbackOpenId===wo.id?null:wo.id)} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border ${wo.feedback?'border-emerald-500 text-emerald-500':'border-slate-600 hover:border-[#FC4C02]'}`}>{wo.feedback?'Modifica feedback':'Dai feedback'}</button>
+                                        : <span className="text-xs text-amber-500">{coachPaused?'Sospesa':trainingPlan.adaptation&&wo.date>trainingPlan.adaptation.reviewOn?'Indicativa · rivalutare':''}</span>
+                                      ) : !isRest && (
                                         <button
                                           onClick={() =>
                                             toggleWorkoutCompleted(week.weekNumber, wo.id)
@@ -1723,6 +1833,8 @@ function AccountDashboard({account,onSessionLost}) {
                                         </button>
                                       )}
                                     </div>
+                                    {trainingPlan.inputSource==='profile'&&wo.feedback&&<FeedbackSummary feedback={wo.feedback} textMuted={textMuted}/>}
+                                    {trainingPlan.inputSource==='profile'&&feedbackOpenId===wo.id&&wo.date<=coachToday&&!isRest&&wo.type!=='Gara'&&<CoachFeedbackForm key={wo.id} workout={wo} inputBg={inputBg} textMuted={textMuted} onSave={value=>saveCoachFeedback(wo.id,value)} onCancel={()=>setFeedbackOpenId(null)}/>}
                                   </div>
                                 );
                               })}

@@ -1,4 +1,6 @@
 import {isIndependentActivity,isDeviceActivity} from './account-state.js';
+import {buildRoadCoach,supportsRoadCoach} from './coach-engine.js';
+import {coachProfileIssue,coachAgeIssue} from './coach-profile.js';
 const DAY = 86400000;
 export function localDate(date = new Date()) {
   return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
@@ -48,7 +50,7 @@ export function assignPlanDates(plan, expectedWeeks) {
     }))};
   }) };
 }
-function raceDistance(distance) {
+export function raceDistance(distance) {
   if (/^5K$/i.test(distance)) return 5;
   if (/^10K$/i.test(distance)) return 10;
   if (/mezza|^21/i.test(distance)) return 21.1;
@@ -64,8 +66,16 @@ export function goalForRace(race, current, today = localDate()) {
     targetDistance:race.distance, targetTimeOrPace:race.target || '',
     planWeeks:Math.max(1,Math.ceil((days+1)/7)) };
 }
+export const hasRoadCoach = distance => !/trail/i.test(String(distance)) && supportsRoadCoach(raceDistance(distance));
+export function requiresCoachProfile(goal,today=localDate()) {
+  return Boolean(coachAgeIssue(goal.coachProfile)) || hasRoadCoach(goal.targetDistance) && daysUntilRace(goal.raceDate,today)>14 && Boolean(coachProfileIssue(goal.coachProfile));
+}
 export function buildRacePlan(race, activities, current, today = localDate(), previousPlan = null) {
   const goal = goalForRace(race,current,today);
+  const ageIssue=coachAgeIssue(goal.coachProfile);if(ageIssue)throw new Error(ageIssue);
+  if(hasRoadCoach(race.distance) && !coachProfileIssue(goal.coachProfile)) {
+    return buildRoadCoach({race,goal,distance:raceDistance(race.distance),today,schedule:datedWeeks(preparationWindow(race.date,today)),previousPlan});
+  }
   const start = dayNumber(today), days = daysUntilRace(race.date,today);
   const recent = [...new Map(activities.filter(isIndependentActivity).filter(a => {
     const d = Date.parse(a.start_date);
@@ -88,6 +98,8 @@ export function buildRacePlan(race, activities, current, today = localDate(), pr
   else advice.push(`Storico disponibile: circa ${averageWeeklyKm.toFixed(1)} km/settimana nelle ultime quattro settimane; il programma evita aumenti improvvisi rispetto a questo carico.`);
   if (distance && (recentLongest < distance*0.5 || (!recentlyActive && distance>=10))) advice.push('La distanza obiettivo è elevata rispetto alle uscite recenti: non è una garanzia di preparazione. Se necessario rivedi il ritmo, la distanza o la partecipazione.');
   if (/trail/i.test(race.distance)) advice.push('Per un trail, considera il dislivello e il terreno: senza distanza o percorso precisi non viene stimato un ritmo gara.');
+  if(days>14 && hasRoadCoach(race.distance)) advice.push('Piano conservativo provvisorio: per un programma progressivo e variato, completa il profilo atleta nel coach.');
+  if(!hasRoadCoach(race.distance)) advice.push('Il nuovo motore sperimentale è specifico per 5 km, 10 km e mezza su strada: per maratona o trail resta la logica conservativa precedente.');
   advice.push('Non forzare in caso di dolore, malessere o affaticamento insolito. Usa scarpe già provate e rispetta i giorni di recupero.');
   const weeks=[];
   const completed = new Map((previousPlan?.weeks || []).flatMap(w=>w.workouts || []).map(w=>[w.date,w]));
@@ -124,8 +136,10 @@ export function buildRacePlan(race, activities, current, today = localDate(), pr
 
 // Local planner. No external model and no Strava-derived input.
 export function buildFreePlan(goal, manualActivities, today=localDate()){
+  const ageIssue=coachAgeIssue(goal.coachProfile);if(ageIssue)throw new Error(ageIssue);
   const range=preparationWindow(goal.raceDate,today);
   const race={id:'free',name:'Fine preparazione',date:goal.raceDate,distance:goal.targetDistance,target:goal.targetTimeOrPace};
+  if(hasRoadCoach(goal.targetDistance) && !coachProfileIssue(goal.coachProfile)) return buildRoadCoach({race,goal:{...goal,raceId:null,raceName:null},distance:raceDistance(goal.targetDistance),today,schedule:datedWeeks(range),isRace:false});
   const plan=buildRacePlan(race,manualActivities,goal,today);
   const lastWeek=plan.weeks.at(-1), last=lastWeek.workouts.at(-1);
   lastWeek.totalKm=Math.max(0,Math.round((lastWeek.totalKm-(raceDistance(goal.targetDistance)||0))*10)/10);

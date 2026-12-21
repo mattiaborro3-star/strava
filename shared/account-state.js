@@ -1,5 +1,8 @@
 // Only independent manual/device data is persisted. Strava API payloads,
 // tokens and old AI-derived plans are deliberately excluded.
+import {cleanPreferredDays,cleanPreferredLongDay} from './coach-schedule.js';
+import {cleanCoachProfile} from './coach-profile.js';
+import {cleanWorkoutFeedback,cleanCoachAdaptation} from './coach-feedback.js';
 const text=(v,max=200)=>typeof v==='string'?v.slice(0,max):'';
 const finite=(v,min=0,max=1000000)=>Number.isFinite(Number(v))?Math.max(min,Math.min(max,Number(v))):min;
 const date=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'') && Number.isFinite(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v ? v : '';
@@ -13,8 +16,9 @@ export const isManualShoe=s=>Boolean(s && /^shoe_/.test(String(s.id)) && !s.stra
 const validShoeId=v=>/^shoe_/.test(String(v||''))?text(v,100):null;
 export function cleanGoal(g={}) {
   if(!g||typeof g!=='object')g={};
-  return {targetDistance:text(g.targetDistance,40)||'10K',targetTimeOrPace:text(g.targetTimeOrPace),daysPerWeek:Math.round(finite(g.daysPerWeek||4,1,6)),
-    focus:text(g.focus),raceDate:date(g.raceDate),maxHr:finite(g.maxHr||190,80,240),raceId:/^race_/.test(String(g.raceId||''))?text(g.raceId,100):null,raceName:text(g.raceName)};
+  const preferredDays=cleanPreferredDays(g.preferredDays);
+  return {preferredDays,preferredLongDay:cleanPreferredLongDay(g.preferredLongDay,preferredDays),targetDistance:text(g.targetDistance,40)||'10K',targetTimeOrPace:text(g.targetTimeOrPace),daysPerWeek:Math.round(finite(g.daysPerWeek||4,1,6)),
+    focus:text(g.focus),raceDate:date(g.raceDate),maxHr:finite(g.maxHr||190,80,240),raceId:/^race_/.test(String(g.raceId||''))?text(g.raceId,100):null,raceName:text(g.raceName),coachProfile:cleanCoachProfile(g.coachProfile)};
 }
 function cleanActivity(a){
   return {id:text(a.id,100),...(isDeviceActivity(a)?{source:'device',fileFormat:a.fileFormat,durationBasis:a.durationBasis==='elapsed'?'elapsed':'recorded'}:{}),name:text(a.name),start_date:iso(a.start_date),distance:finite(a.distance,0,500000),moving_time:finite(a.moving_time,0,172800),
@@ -22,12 +26,12 @@ function cleanActivity(a){
     average_cadence:finite(a.average_cadence,0,300),type:'Run',workout_type:text(a.workout_type,40),perceived_exertion:finite(a.perceived_exertion,0,10),shoeId:validShoeId(a.shoeId)};
 }
 function cleanPlan(p){
-  if (!p || !['manual','independent'].includes(p.inputSource) || !['automatic','local'].includes(p.source) || !date(p.startDate) || !date(p.raceDate)) return null;
+  if (!p || !['manual','independent','profile'].includes(p.inputSource) || !['automatic','local'].includes(p.source) || !date(p.startDate) || !date(p.raceDate)) return null;
   const weeks=arr(p.weeks,105).filter(w=>w&&typeof w==='object').map(w=>({weekNumber:finite(w.weekNumber,1,105),theme:text(w.theme),totalKm:finite(w.totalKm,0,500),
     workouts:arr(w.workouts,7).filter(a=>a&&typeof a==='object').map(a=>({id:text(a.id,150),date:date(a.date),day:text(a.day,40),type:text(a.type,40),title:text(a.title),distanceOrDuration:text(a.distanceOrDuration),
-      targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed)}))}));
+       ...(typeof a.distanceKm==='number' && Number.isFinite(a.distanceKm) ? {distanceKm:finite(a.distanceKm,0,500)}:{}), targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed),...(p.inputSource==='profile'&&cleanWorkoutFeedback(a.feedback)?{feedback:cleanWorkoutFeedback(a.feedback)}:{})}))}));
   return {source:p.source,inputSource:p.inputSource,raceId:/^race_/.test(String(p.raceId||''))?text(p.raceId,100):null,raceName:text(p.raceName),
-    startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,3000),estimatedRacePace:text(p.estimatedRacePace),weeks};
+    startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,4500),estimatedRacePace:text(p.estimatedRacePace),weeks,...(p.inputSource==='profile'&&cleanCoachAdaptation(p.adaptation)?{adaptation:cleanCoachAdaptation(p.adaptation)}:{})};
 }
 export function cleanAccountState(input={}){
   if(!input||typeof input!=='object')input={};
