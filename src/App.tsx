@@ -10,10 +10,15 @@ import {recordCoachFeedback,reviewCoachPlan,proposeCoachAdaptation} from '../sha
 import {CoachFeedbackForm,FeedbackSummary} from './CoachFeedback';
 import {CoachOverview,ExampleCoach} from './CoachOverview';
 import {separateCoachPlans,raceCoachGoal,setRaceCoachGoal,setRaceCoachPlan,coachPlanProgress,overlappingCoachPlans} from '../shared/coach-workspace.js';
+import CoachCalendar,{TodayWorkout} from './CoachCalendar';
+import PerformanceRecords from './PerformanceRecords';
+import {addPerformanceRecord,profileFromPerformance} from '../shared/coach-records.js';
+import {calendarPlans,chooseCalendarPlan,cleanRacePriority,priorityText,moveCalendarWorkout,toggleCalendarCompleted} from '../shared/coach-calendar.js';
 import { localDate, daysUntilRace, goalForRace, buildRacePlan, dateAfter, preparationWindow, buildFreePlan, requiresCoachProfile, hasRoadCoach } from '../shared/race-plan.js';
 import {
   Activity,
   Calendar,
+  CalendarDays,
   TrendingUp,
   Award,
   Zap,
@@ -182,8 +187,10 @@ function AccountDashboard({account,onSessionLost}) {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [selectedRaceId,setSelectedRaceId]=useState(null);
   const [races, setRaces] = useState(initial.races||[]);
+  const [calendarPlanKey,setCalendarPlanKey]=useState(initial.calendarPlanKey||null);
+  const [performanceRecords,setPerformanceRecords]=useState(initial.performanceRecords||[]);
   const [shoes, setShoes] = useState(initial.shoes||[]);
-  const [newRace, setNewRace] = useState({ name: '', date: '', distance: '10K', target: '' });
+  const [newRace, setNewRace] = useState({ name: '', date: '', distance: '10K', target: '', priority:'' });
   const [newShoe, setNewShoe] = useState({ brand: '', model: '', firstUse: new Date().toISOString().slice(0,10), initialKm: '0', lifespanKm: '700' });
   const [selectedShoeId, setSelectedShoeId] = useState('');
 
@@ -256,12 +263,15 @@ function AccountDashboard({account,onSessionLost}) {
   const coachPaused=pausedPlans.length>0;
   const otherPlanPaused=coachPaused&&coachReview.mode!=='pause';
   const overlapping=overlappingCoachPlans(allPlans,coachToday);
+  const calendarEntries=useMemo(()=>calendarPlans(freePlan,races),[freePlan,races]);
+  const calendarPrimary=chooseCalendarPlan(calendarEntries,calendarPlanKey,coachToday);
+  const pausedCalendarEntries=calendarEntries.filter(e=>pausedPlans.includes(e.plan));
   const [expandedWeek,setExpandedWeek]=useState(1);
   const [cloudStatus,setCloudStatus]=useState('saved');
   const [cloudError,setCloudError]=useState('');
   const [migration,setMigration]=useState(()=>account.revision===0?legacyState(localStorage,athleteName):null);
   const migrationPending=useRef(false);
-  const snapshot=JSON.stringify(cleanAccountState({activities,shoes,races,goalConfig:freeGoal,trainingPlan:freePlan}));
+  const snapshot=JSON.stringify(cleanAccountState({activities,shoes,races,goalConfig:freeGoal,trainingPlan:freePlan,calendarPlanKey,performanceRecords}));
   const current=useRef(snapshot);current.current=snapshot;
   const lastSaved=useRef(snapshot);
   const revision=useRef(account.revision);
@@ -499,6 +509,32 @@ function AccountDashboard({account,onSessionLost}) {
     setFeedbackOpenId(null);setPlanError(null);setExpandedWeek(1);
     setSelectedRaceId(race.id);setActiveTab('race_planner');
   };
+  const openCalendarPlan=(key,date)=>{
+    const entry=calendarEntries.find(e=>e.key===key);
+    if(key==='free')navigate('planner');
+    else {const race=races.find(r=>r.id===key);if(!race)return;openRace(race);}
+    const week=entry?.plan?.weeks?.find(w=>w.workouts.some(x=>x.date===date));
+    if(week)setExpandedWeek(week.weekNumber);
+  };
+  const changeRacePriority=(id,value)=>setRaces(prev=>prev.map(r=>r.id===id?{...r,priority:cleanRacePriority(value)}:r));
+  const changeCalendarPlan=(key,update,message)=>{
+    const entry=calendarEntries.find(e=>e.key===key);
+    if(!entry)throw new Error('Il piano non è più disponibile.');
+    const plan=update(entry.plan);
+    if(key==='free')setFreePlan(plan);
+    else setRaces(prev=>setRaceCoachPlan(prev,key,plan));
+    triggerNotice('success',message);
+  };
+  const calendarFeedback=(key,id,value)=>changeCalendarPlan(key,p=>recordCoachFeedback(p,id,value,coachToday),'Feedback salvato nel piano.');
+  const calendarComplete=(key,date)=>changeCalendarPlan(key,p=>toggleCalendarCompleted(p,date,coachToday),'Completamento aggiornato.');
+  const calendarAdapt=key=>{
+    if(coachPaused)throw new Error('Rivaluta prima il feedback di interruzione.');
+    changeCalendarPlan(key,p=>{const proposal=proposeCoachAdaptation(p,coachToday);if(!proposal||proposal.mode!=='reduce')throw new Error('Non è più disponibile una proposta di recupero.');return proposal.plan;},'Proposta di recupero applicata al piano scelto.');
+  };
+  const calendarMove=(key,from,to)=>{
+    if(calendarPrimary?.key!==key)throw new Error('Scegli il piano da seguire prima di spostare la seduta.');
+    changeCalendarPlan(key,p=>moveCalendarWorkout(p,from,to,coachToday,coachPaused),'Seduta spostata nel calendario.');
+  };
   const showRacePlan = (race, regenerate = false) => {
     openRace(race);
     // Opening any saved plan is read-only, even for past races. Regeneration
@@ -531,7 +567,7 @@ function AccountDashboard({account,onSessionLost}) {
       }
       const saved={...race,plan,coachGoal:{...goal,coachProfile:null}};
       setRaces(prev=>[...prev,saved].sort((a,b)=>a.date.localeCompare(b.date)));
-      setNewRace({name:'',date:'',distance:'10K',target:''});
+      setNewRace({name:'',date:'',distance:'10K',target:'',priority:''});
       openRace(saved);
       setPlanError(reason||null);
       triggerNotice('success',plan?'Gara salvata. Piano e consigli pronti!':'Gara salvata. Puoi creare il piano dalla sezione Allenatore gara.');
@@ -629,6 +665,9 @@ function AccountDashboard({account,onSessionLost}) {
   // GENERAZIONE LOCALE DEL PIANO
   // ==========================================================================
   const updateCoachProfile=(field,value)=>setFreeGoal(p=>({...p,coachProfile:{...(p.coachProfile || {}),[field]:value}}));
+  const addRecord=value=>{const next=addPerformanceRecord(performanceRecords,value,coachToday);setPerformanceRecords(next);triggerNotice('success','Prestazione salvata nello storico.');};
+  const useRecord=record=>{const profile=profileFromPerformance(freeGoal.coachProfile,record,coachToday);setFreeGoal(p=>({...p,coachProfile:profile}));triggerNotice('success','Riferimento aggiornato. I piani esistenti restano invariati.');};
+
   const generateAITrainingPlan=()=>{
     if(!canReplaceCoachPlan(freePlan))return;
     setFeedbackOpenId(null);
@@ -862,6 +901,7 @@ function AccountDashboard({account,onSessionLost}) {
                 label: `Attività (${activities.length})`,
                 icon: Activity
               },
+              { id: 'calendar', label: 'Calendario', icon: CalendarDays },
               { id: 'planner', label: 'Allenatore', icon: Sparkles },
               { id: 'race_planner', label: 'Allenatore gara', icon: Compass },
               { id: 'races', label: 'Gare', icon: Calendar },
@@ -979,6 +1019,8 @@ function AccountDashboard({account,onSessionLost}) {
                 </button>
               </div>
             </div>
+
+            <TodayWorkout entries={calendarEntries} primary={calendarPrimary} paused={coachPaused} today={coachToday} bgCard={bgCard} textMuted={textMuted} onCalendar={()=>navigate('calendar')}/>
 
             <StravaDashboard accountId={accountId} lastSync={stravaConfig.lastSync} pageLimited={pageLimited} activities={activities} runTotals={runTotals} runTotalsUnavailable={runTotalsUnavailable} isSyncing={isSyncing} syncError={syncError} darkMode={darkMode} bgCard={bgCard} bgSubCard={bgSubCard} textMuted={textMuted} onActivities={()=>{setActivityFilter('strava');setActiveTab('activities')}}/>
             <button type="button" aria-expanded={showIndependent} onClick={()=>setShowIndependent(v=>!v)} className={`w-full rounded-2xl border p-4 flex items-center justify-between gap-3 text-left ${bgCard}`}><div><h2 className="font-bold text-sm">Statistiche indipendenti e carico di allenamento</h2><p className={`text-xs mt-1 ${textMuted}`}>Opzionali · solo dati manuali o file del dispositivo</p></div><ChevronDown className={`w-5 h-5 shrink-0 transition-transform ${showIndependent?'rotate-180':''}`}/></button>
@@ -1390,6 +1432,8 @@ function AccountDashboard({account,onSessionLost}) {
         {/* ================================================================== */}
         {/* TAB 3: GENERATORE TABELLE DI ALLENAMENTO CON GEMINI AI             */}
         {/* ================================================================== */}
+        {activeTab==='calendar'&&<CoachCalendar entries={calendarEntries} primary={calendarPrimary} races={races} today={coachToday} paused={coachPaused} pausedEntries={pausedCalendarEntries} bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted} onSelect={setCalendarPlanKey} onOpen={openCalendarPlan} onFeedback={calendarFeedback} onComplete={calendarComplete} onMove={calendarMove} onAdapt={calendarAdapt} onCreatePlan={()=>navigate('planner')}/>}
+
         {activeTab==='race_planner' && !selectedRace && (
           <div className="space-y-5">
             <div className={`p-5 sm:p-6 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}>
@@ -1403,7 +1447,7 @@ function AccountDashboard({account,onSessionLost}) {
                 const days=daysUntilRace(race.date),progress=coachPlanProgress(race.plan),paused=reviewCoachPlan(race.plan,coachToday).mode==='pause';
                 const status=paused?'Interruzione':days<0?'Gara passata':race.plan?'Piano pronto':'Da configurare';
                 return <button type="button" key={race.id} disabled={days<0&&!race.plan} onClick={()=>showRacePlan(race)} className={`text-left border rounded-2xl p-5 space-y-4 ${bgCard} hover:border-[#FC4C02]/60 transition disabled:opacity-50`}>
-                  <div className="flex items-start justify-between gap-3"><div className="min-w-0"><span className={`text-xs ${textMuted}`}>{formatDateIT(race.date+'T12:00:00')} · {race.distance}</span><h3 className="font-extrabold text-lg break-words mt-1">{race.name}</h3>{race.target&&<p className={`text-sm mt-1 ${textMuted}`}>Obiettivo: {race.target}</p>}</div><span className={`text-xs font-bold shrink-0 rounded-lg px-2 py-1 ${paused?'text-amber-500 bg-amber-500/10':race.plan?'text-emerald-500 bg-emerald-500/10':'text-[#FC4C02] bg-[#FC4C02]/10'}`}>{status}</span></div>
+                  <div className="flex items-start justify-between gap-3"><div className="min-w-0"><span className={`text-xs ${textMuted}`}>{formatDateIT(race.date+'T12:00:00')} · {race.distance}</span><h3 className="font-extrabold text-lg break-words mt-1">{race.name}</h3>{race.target&&<p className={`text-sm mt-1 ${textMuted}`}>Obiettivo: {race.target}</p>}{race.priority&&<p className={`text-xs mt-1 ${textMuted}`}>Priorità {race.priority} · {priorityText(race.priority)}</p>}</div><span className={`text-xs font-bold shrink-0 rounded-lg px-2 py-1 ${paused?'text-amber-500 bg-amber-500/10':race.plan?'text-emerald-500 bg-emerald-500/10':'text-[#FC4C02] bg-[#FC4C02]/10'}`}>{status}</span></div>
                   <div className="flex justify-between items-center text-xs"><span className="font-semibold text-[#FC4C02]">{days>0?`${days} giorni alla gara`:days===0?'Gara oggi':'Gara conclusa'}</span><span className={textMuted}>{race.plan?`${race.plan.weeks.length} sett. · ${progress.completed}/${progress.total} sedute`:'Piano non generato'}</span></div>
                   {race.plan&&<div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden"><div className="h-full rounded-full bg-[#FC4C02]" style={{width:`${progress.pct}%`}}/></div>}
                   <div className="flex items-center justify-between text-sm font-bold text-[#FC4C02]">{race.plan?'Apri programma':days<0?'Piano non disponibile':'Configura piano gara'}<ChevronRight className="w-4 h-4"/></div>
@@ -1415,7 +1459,8 @@ function AccountDashboard({account,onSessionLost}) {
 
         {(activeTab === 'planner' || (activeTab==='race_planner'&&selectedRace)) && (
           <>
-          {selectedRace&&<div className="flex items-center justify-between gap-3 flex-wrap"><button onClick={()=>navigate('race_planner')} className={`text-sm font-bold flex items-center gap-2 ${textMuted} hover:text-[#FC4C02]`}><ChevronRight className="w-4 h-4 rotate-180"/>Tutte le gare</button><span className={`text-xs ${textMuted}`}>Allenatore gara / {selectedRace.name}</span></div>}
+          {selectedRace&&<div className="flex items-center justify-between gap-3 flex-wrap"><button onClick={()=>navigate('race_planner')} className={`text-sm font-bold flex items-center gap-2 ${textMuted} hover:text-[#FC4C02]`}><ChevronRight className="w-4 h-4 rotate-180"/>Tutte le gare</button><div className="flex items-center gap-2 flex-wrap"><span className={`text-xs ${textMuted}`}>Allenatore gara / {selectedRace.name}</span>{selectedRace.plan&&<button type="button" className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${calendarPrimary?.key===selectedRace.id?'text-emerald-500 border-emerald-500/40':'text-[#FC4C02] border-[#FC4C02]/40'}`} onClick={()=>{setCalendarPlanKey(selectedRace.id);navigate('calendar')}}>{calendarPrimary?.key===selectedRace.id?'Apri calendario':'Segui questo piano'}</button>}</div></div>}
+          {!selectedRace&&freePlan&&<div className="flex justify-end"><button type="button" className={`border rounded-xl px-3 py-2 text-xs font-bold ${calendarPrimary?.key==='free'?'text-emerald-500 border-emerald-500/40':'text-[#FC4C02] border-[#FC4C02]/40'}`} onClick={()=>{setCalendarPlanKey('free');navigate('calendar')}}>{calendarPrimary?.key==='free'?'Apri calendario':'Segui questo piano libero'}</button></div>}
           {otherPlanPaused&&<div className="border border-amber-500/60 bg-amber-500/5 rounded-xl p-3 text-sm text-amber-500">Interruzione segnalata in un altro piano. Sospendi le sedute; apri il piano interessato per rivalutare il feedback. <button className="underline font-bold" onClick={()=>{const paused=pausedPlans[0];if(paused.raceId){const r=races.find(r=>r.id===paused.raceId);if(r)openRace(r);}else navigate('planner');}}>Vai al piano</button></div>}
           {overlapping&&<p className="p-3 text-xs border border-amber-500/40 rounded-xl text-amber-500">I periodi di preparazione si sovrappongono. Non sommare i programmi: scegli un piano da seguire.</p>}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1602,7 +1647,7 @@ function AccountDashboard({account,onSessionLost}) {
                   )}
                 </button>
               </div>
-
+              <PerformanceRecords records={performanceRecords} profile={freeGoal.coachProfile} today={coachToday} bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted} onAdd={addRecord} onRemove={id=>setPerformanceRecords(prev=>prev.filter(r=>r.id!==id))} onReference={useRecord}/>
             </div>
 
             {/* Colonna Destra: Visualizzazione Piano di Allenamento (8 colonne su desktop) */}
@@ -1893,15 +1938,16 @@ function AccountDashboard({account,onSessionLost}) {
             <div className={`p-6 rounded-2xl border ${bgCard}`}>
               <h2 className="text-xl font-extrabold">Gare obiettivo</h2>
               <p className={`text-sm mt-1 ${textMuted}`}>Aggiungi e gestisci le tue gare. Se il profilo è sufficiente, RunCoach prepara automaticamente il piano nella scheda Allenatore gara.</p>
-              <form className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-5" onSubmit={addRace}>
+              <form className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mt-5" onSubmit={addRace}>
                 <input required value={newRace.name} onChange={(e) => setNewRace({...newRace,name:e.target.value})} placeholder="Nome gara" className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
                 <input required type="date" min={localDate()} value={newRace.date} onChange={(e) => setNewRace({...newRace,date:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
                 <select value={newRace.distance} onChange={(e) => setNewRace({...newRace,distance:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`}><option>5K</option><option>10K</option><option>Mezza maratona</option><option>Maratona</option><option>Trail</option></select>
                 <input value={newRace.target} onChange={(e) => setNewRace({...newRace,target:e.target.value})} placeholder="Obiettivo tempo (facoltativo)" className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`} />
-                <button className="md:col-span-4 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi gara e crea piano</button>
+                <select aria-label="Priorità della nuova gara" value={newRace.priority} onChange={e=>setNewRace({...newRace,priority:e.target.value})} className={`px-3 py-2.5 rounded-xl border text-sm ${inputBg}`}><option value="">Priorità (opzionale)</option><option value="A">A · Principale</option><option value="B">B · Secondaria</option><option value="C">C · Preparazione</option></select>
+                <button className="sm:col-span-2 lg:col-span-5 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi gara e crea piano</button>
               </form>
             </div>
-            <div className="grid gap-3">{races.length === 0 ? <div className={`p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna gara inserita. Aggiungi la tua prossima competizione qui sopra.</div> : races.map((race) => { const days = daysUntilRace(race.date); return <div key={race.id} className={`p-5 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}><div><div className="font-bold text-lg">{race.name}</div><div className={`text-xs ${textMuted}`}>{new Date(`${race.date}T12:00:00`).toLocaleDateString('it-IT')} · {race.distance} {race.target ? `· ${race.target}` : ''}</div><div className="text-sm text-[#FC4C02] font-semibold mt-1">{days > 0 ? `${days} giorni alla gara` : days === 0 ? 'Gara oggi' : `Gara disputata da ${Math.abs(days)} giorni`}</div></div><div className="flex gap-2"><button onClick={()=>showRacePlan(race)} disabled={days<0&&!race.plan} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold">{race.plan?'Apri piano':'Configura piano'}</button><button onClick={() => {if(race.plan&&!window.confirm('Rimuovere questa gara e il suo piano, inclusi i feedback? Gli altri piani resteranno invariati.'))return;setRaces(p=>p.filter(x=>x.id!==race.id));if(selectedRaceId===race.id)setSelectedRaceId(null);}} className="px-3 py-2 rounded-lg border text-xs">Rimuovi</button></div></div>; })}</div>
+            <div className="grid gap-3">{races.length === 0 ? <div className={`p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna gara inserita. Aggiungi la tua prossima competizione qui sopra.</div> : races.map((race) => { const days = daysUntilRace(race.date); return <div key={race.id} className={`p-5 rounded-2xl border ${bgCard} flex flex-wrap items-center justify-between gap-3`}><div><div className="font-bold text-lg">{race.name}</div><div className={`text-xs ${textMuted}`}>{new Date(`${race.date}T12:00:00`).toLocaleDateString('it-IT')} · {race.distance} {race.target ? `· ${race.target}` : ''}</div><div className="text-sm text-[#FC4C02] font-semibold mt-1">{days > 0 ? `${days} giorni alla gara` : days === 0 ? 'Gara oggi' : `Gara disputata da ${Math.abs(days)} giorni`}</div></div><div className="flex flex-wrap gap-2 items-center"><select aria-label={`Priorità di ${race.name}`} value={race.priority||''} onChange={e=>changeRacePriority(race.id,e.target.value)} className={`px-3 py-2 rounded-lg border text-xs ${inputBg}`}><option value="">Priorità</option><option value="A">A · Principale</option><option value="B">B · Secondaria</option><option value="C">C · Preparazione</option></select><button onClick={()=>showRacePlan(race)} disabled={days<0&&!race.plan} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold">{race.plan?'Apri piano':'Configura piano'}</button><button onClick={() => {if(race.plan&&!window.confirm('Rimuovere questa gara e il suo piano, inclusi i feedback? Gli altri piani resteranno invariati.'))return;setRaces(p=>p.filter(x=>x.id!==race.id));if(selectedRaceId===race.id)setSelectedRaceId(null);if(calendarPlanKey===race.id)setCalendarPlanKey(null);}} className="px-3 py-2 rounded-lg border text-xs">Rimuovi</button></div></div>; })}</div>
           </div>
         )}
 

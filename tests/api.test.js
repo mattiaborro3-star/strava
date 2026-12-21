@@ -100,7 +100,7 @@ test('explicit Vercel routes, OAuth, refresh, health, and error handling', async
     const body = await ok.text();
     assert.equal(JSON.parse(body).stravaConfigured, true);
     assert.ok(!body.includes(env.STRAVA_CLIENT_SECRET));
-    assert.equal(JSON.parse(body).version, '3.3.0');
+    assert.equal(JSON.parse(body).version, '3.4.0');
   });
   await t.test('requires session and correct HTTP methods', async () => {
     assert.equal((await get('/api/strava/activities')).status, 401);
