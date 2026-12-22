@@ -4,8 +4,18 @@ const number = (v, min, max, integer = false) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= min && n <= max && (!integer || Number.isInteger(n)) ? n : null;
 };
-export function cleanCoachProfile(p) {
-  if (!p || typeof p !== 'object') return null;
+const dateOnly=v=>typeof v==='string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+const todayLocal=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');};
+
+// A birthday is a calendar date, not a timestamp. Treat Feb 29 as reached
+// on Mar 1 in non-leap years; no timezone conversion of the birth date.
+export function ageFromBirthDate(birthDate,today=todayLocal()){
+  if(!dateOnly(birthDate)||!dateOnly(today)||birthDate>today)return null;
+  const age=Number(today.slice(0,4))-Number(birthDate.slice(0,4))-(today.slice(5)<birthDate.slice(5)?1:0);
+  return age>=0&&age<=120?age:null;
+}
+export function cleanCoachProfile(p,today=todayLocal()) {
+  if (!p || typeof p !== 'object' || p.source==='strava' || p.stravaId || p.stravaAthleteId) return null;
   const referenceDate = typeof p.referenceDate==='string' && /^\d{4}-\d{2}-\d{2}$/.test(p.referenceDate) && Number.isFinite(Date.parse(p.referenceDate+'T00:00:00Z')) && new Date(p.referenceDate+'T00:00:00Z').toISOString().slice(0,10)===p.referenceDate ? p.referenceDate : '';
   const easyPace = typeof p.easyPace === 'string' && /^(?:[3-9]|1[0-5]):[0-5]\d$/.test(p.easyPace.trim()) ? p.easyPace.trim() : '';
   return {
@@ -19,24 +29,35 @@ export function cleanCoachProfile(p) {
     referenceDistance: Number(p.referenceDistance)===5?5:10,
     referenceEffort: ['race','controlled','unknown'].includes(p.referenceEffort)?p.referenceEffort:'unknown',
     referenceDate,
-    // Optional self-reported data: age in years (not birth date); weight in kg.
-    ageYears: number(p.ageYears, 1, 120, true),
+    // Coach snapshots contain only age at the relevant date, not birth date.
+    ageYears: p.birthDate ? ageFromBirthDate(p.birthDate,today) : number(p.ageYears, 0, 120, true),
     weightKg: number(p.weightKg, 25, 300),
+    heightCm: number(p.heightCm, 100, 250),
     recoveryPattern: ['normal','slow','returning','unknown'].includes(p.recoveryPattern)?p.recoveryPattern:'unknown',
     massLoadContext: ['stable','changed_no_difference','changed_more_demanding','unknown'].includes(p.massLoadContext)?p.massLoadContext:'unknown'
   };
 }
-export function coachAgeIssue(raw) {
-  const age=cleanCoachProfile(raw)?.ageYears;
+// Persist the birth date in the one live account profile only, never a
+// redundant cached age. Old profiles without a date retain their declared age.
+export function cleanAccountProfile(raw,today=todayLocal()){
+  const profile=cleanCoachProfile(raw,today);
+  if(!profile)return null;
+  const birthDate=raw.birthDate;
+  return birthDate&&ageFromBirthDate(birthDate,today)!==null?{...profile,ageYears:null,birthDate}:profile;
+}
+export function coachAgeIssue(raw,today=todayLocal()) {
+  const age=cleanCoachProfile(raw,today)?.ageYears;
+  if(raw?.birthDate && age===null)return 'Inserisci una data di nascita valida, oppure lascia il campo facoltativo vuoto.';
   if(raw?.ageYears!==undefined&&raw.ageYears!==null&&raw.ageYears!==''&&age===null)return 'Inserisci un’età intera valida, oppure lascia il campo facoltativo vuoto.';
   if(age!==null&&age!==undefined&&age<18)return 'Il coach sperimentale è rivolto agli adulti. Per un atleta minorenne serve una preparazione adeguata all’età e seguita da un professionista.';
   return null;
 }
-export function coachProfileIssue(raw) {
-  const ageIssue=coachAgeIssue(raw);
+export function coachProfileIssue(raw,today=todayLocal()) {
+  const ageIssue=coachAgeIssue(raw,today);
   if(ageIssue)return ageIssue;
-  const p = cleanCoachProfile(raw);
+  const p = cleanCoachProfile(raw,today);
   if(raw?.weightKg!==undefined&&raw.weightKg!==null&&raw.weightKg!==''&&p?.weightKg===null)return 'Inserisci un peso valido in kg, oppure lascia il campo facoltativo vuoto.';
+  if(raw?.heightCm!==undefined&&raw.heightCm!==null&&raw.heightCm!==''&&p?.heightCm===null)return 'Inserisci un’altezza valida in cm, oppure lascia il campo facoltativo vuoto.';
   if (!p || p.weeklyKm === null || p.usualRuns === null || p.longestKm === null) {
     return 'Completa il profilo con i km settimanali, le uscite e il lungo abituale delle ultime quattro settimane.';
   }

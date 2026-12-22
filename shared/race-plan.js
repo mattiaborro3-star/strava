@@ -1,6 +1,6 @@
 import {isIndependentActivity,isDeviceActivity} from './account-state.js';
 import {buildRoadCoach,supportsRoadCoach} from './coach-engine.js';
-import {coachProfileIssue,coachAgeIssue} from './coach-profile.js';
+import {coachProfileIssue,coachAgeIssue,cleanCoachProfile} from './coach-profile.js';
 const DAY = 86400000;
 export function localDate(date = new Date()) {
   return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
@@ -68,12 +68,12 @@ export function goalForRace(race, current, today = localDate()) {
 }
 export const hasRoadCoach = distance => !/trail/i.test(String(distance)) && supportsRoadCoach(raceDistance(distance));
 export function requiresCoachProfile(goal,today=localDate()) {
-  return Boolean(coachAgeIssue(goal.coachProfile)) || hasRoadCoach(goal.targetDistance) && daysUntilRace(goal.raceDate,today)>14 && Boolean(coachProfileIssue(goal.coachProfile));
+  return Boolean(coachAgeIssue(goal.coachProfile,today)) || hasRoadCoach(goal.targetDistance) && daysUntilRace(goal.raceDate,today)>14 && Boolean(coachProfileIssue(goal.coachProfile,today));
 }
 export function buildRacePlan(race, activities, current, today = localDate(), previousPlan = null) {
   const goal = goalForRace(race,current,today);
-  const ageIssue=coachAgeIssue(goal.coachProfile);if(ageIssue)throw new Error(ageIssue);
-  if(hasRoadCoach(race.distance) && !coachProfileIssue(goal.coachProfile)) {
+  const ageIssue=coachAgeIssue(goal.coachProfile,today);if(ageIssue)throw new Error(ageIssue);
+  if(hasRoadCoach(race.distance) && !coachProfileIssue(goal.coachProfile,today)) {
     return buildRoadCoach({race,goal,distance:raceDistance(race.distance),today,schedule:datedWeeks(preparationWindow(race.date,today)),previousPlan});
   }
   const start = dayNumber(today), days = daysUntilRace(race.date,today);
@@ -130,21 +130,21 @@ export function buildRacePlan(race, activities, current, today = localDate(), pr
     weeks[weekIndex].workouts.push({id:`${race.id}_${date}`,date,day:dayLabel(date),type,title,distanceOrDuration,targetPace,hrZone,description,completed:completedFlag});
     weeks[weekIndex].totalKm=Math.round((weeks[weekIndex].totalKm+km)*10)/10;
   }
-  return { source:'automatic',raceId:race.id,raceName:race.name,raceDate:race.date,startDate:today,goal,
+  return { source:'automatic',raceId:race.id,raceName:race.name,raceDate:race.date,startDate:today,goal:{...goal,coachProfile:cleanCoachProfile(goal.coachProfile,today)},
     planTitle:`Preparazione · ${race.name}`,coachAnalysis:advice.join(' '),estimatedRacePace:'Non stimato',weeks };
 }
 
 // Local planner. No external model and no Strava-derived input.
 export function buildFreePlan(goal, manualActivities, today=localDate()){
-  const ageIssue=coachAgeIssue(goal.coachProfile);if(ageIssue)throw new Error(ageIssue);
+  const ageIssue=coachAgeIssue(goal.coachProfile,today);if(ageIssue)throw new Error(ageIssue);
   const range=preparationWindow(goal.raceDate,today);
   const race={id:'free',name:'Fine preparazione',date:goal.raceDate,distance:goal.targetDistance,target:goal.targetTimeOrPace};
-  if(hasRoadCoach(goal.targetDistance) && !coachProfileIssue(goal.coachProfile)) return buildRoadCoach({race,goal:{...goal,raceId:null,raceName:null},distance:raceDistance(goal.targetDistance),today,schedule:datedWeeks(range),isRace:false});
+  if(hasRoadCoach(goal.targetDistance) && !coachProfileIssue(goal.coachProfile,today)) return buildRoadCoach({race,goal:{...goal,raceId:null,raceName:null},distance:raceDistance(goal.targetDistance),today,schedule:datedWeeks(range),isRace:false});
   const plan=buildRacePlan(race,manualActivities,goal,today);
   const lastWeek=plan.weeks.at(-1), last=lastWeek.workouts.at(-1);
   lastWeek.totalKm=Math.max(0,Math.round((lastWeek.totalKm-(raceDistance(goal.targetDistance)||0))*10)/10);
   Object.assign(last,{type:'Riposo',title:'Fine preparazione · recupero',distanceOrDuration:'—',targetPace:'—',hrZone:'—',description:'Rivaluta il percorso e come ti senti; non aggiungere una prova massimale improvvisata.'});
   for(const week of plan.weeks)week.theme=week.theme.replace('gara','finale').replace('pre-gara','finale');
-  return {...plan,source:'local',inputSource:manualActivities.some(isDeviceActivity)?'independent':'manual',raceId:null,raceName:'',goal:{...goal,raceId:null,raceName:null},planTitle:'Preparazione · '+goal.targetDistance,
+  return {...plan,source:'local',inputSource:manualActivities.some(isDeviceActivity)?'independent':'manual',raceId:null,raceName:'',goal:{...goal,coachProfile:cleanCoachProfile(goal.coachProfile,today),raceId:null,raceName:null},planTitle:'Preparazione · '+goal.targetDistance,
     coachAnalysis:range.remainingDays===0?'Il periodo termina oggi: non improvvisare sedute impegnative.':plan.coachAnalysis.replace(/giorno gara/gi,'giorno finale').replace(/prima della gara/gi,'prima della data finale').replace(/gara/gi,'obiettivo')};
 }

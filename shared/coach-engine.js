@@ -61,9 +61,9 @@ function quality(km, p, kind, specificDistance, buildIndex = 0) {
 }
 
 export function buildRoadCoach({ race, goal, distance, today, schedule, previousPlan, isRace = true }) {
-  const issue = coachProfileIssue(goal.coachProfile);
+  const issue = coachProfileIssue(goal.coachProfile,today);
   if (issue) throw Object.assign(new Error(issue), {code:'COACH_PROFILE'});
-  const p = cleanCoachProfile(goal.coachProfile);
+  const p = cleanCoachProfile(goal.coachProfile,today);
   const policy=coachRecoveryPolicy(p);
   p.paces=coachPaces(p,distance,goal.targetTimeOrPace,today);
   const request = Math.max(1,Math.min(6,Math.round(Number(goal.daysPerWeek)||3)));
@@ -179,7 +179,7 @@ export function buildRoadCoach({ race, goal, distance, today, schedule, previous
     return {weekNumber:i+1,theme,totalKm:dec(workouts.reduce((n,w)=>n+w.distanceKm,0)),workouts};
   });
   advice.push(planEvidenceSummary(weeks,distance).statement);
-  return {source:isRace?'automatic':'local',inputSource:'profile',raceId:isRace?race.id:null,raceName:isRace?race.name:'',raceDate:race.date,startDate:today,goal,
+  return {source:isRace?'automatic':'local',inputSource:'profile',raceId:isRace?race.id:null,raceName:isRace?race.name:'',raceDate:race.date,startDate:today,goal:{...goal,coachProfile:cleanCoachProfile(goal.coachProfile,today)},
     planTitle:'Preparazione · '+(isRace?race.name:goal.targetDistance),coachAnalysis:advice.join(' '),
     estimatedRacePace:p.paces.estimatedRacePace,weeks};
 }

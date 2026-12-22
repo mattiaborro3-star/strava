@@ -1,3 +1,4 @@
+import {authorizedShoeMarket} from './shoe-market-feed.js';
 import { accountStore, athleteKey, databaseDiagnostic } from './account-store.js';
 import { collectStravaGear } from './strava-gear.js';
 import { collectStravaRunTotals } from './strava-stats.js';
@@ -107,7 +108,8 @@ app.post('/api/account/delete',async(req,res)=>{
   catch(error){const d=databaseDiagnostic(error);return res.status(502).json({error:d.message+' ('+d.code+')',code:d.code});}
 });
 app.post('/api/coach/generate',(_req,res)=>res.status(410).json({error:'Gemini disabilitato. Usa il piano automatico.'}));
-app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.7.0',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
+app.get('/api/shoe-market',async(_req,res)=>{res.set('Cache-Control','public, max-age=300');res.json({items:await authorizedShoeMarket()});});
+app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.8.0',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
 app.listen(PORT, () => console.log(`RunCoach API server in ascolto su http://localhost:${PORT}`));
 
 function cryptoRandom() { return randomBytes(24).toString('hex'); }

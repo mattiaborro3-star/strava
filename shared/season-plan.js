@@ -1,7 +1,7 @@
 // One continuous road-running programme. All loads originate from the existing
 // profile-only coach; race days replace, rather than supplement, its sessions.
 import {buildFreePlan,hasRoadCoach,raceDistance,daysUntilRace,preparationWindow,dateAfter,datedWeeks} from './race-plan.js';
-import {coachProfileIssue} from './coach-profile.js';
+import {coachProfileIssue,cleanCoachProfile} from './coach-profile.js';
 import {cleanRacePriority} from './coach-calendar.js';
 const round=n=>Math.round(n*10)/10;
 const down=n=>Math.floor(n*2)/2;
@@ -24,7 +24,7 @@ export function seasonGoalFor(races,goal){
   return {...goal,raceId:null,raceName:'',raceDate:last.date,targetDistance:focus.distance,targetTimeOrPace:focus.target||''};
 }
 export function buildSeasonPlan(races,goal,today){
-  const issue=coachProfileIssue(goal.coachProfile);if(issue)throw new Error(issue);
+  const issue=coachProfileIssue(goal.coachProfile,today);if(issue)throw new Error(issue);
   if(!Array.isArray(races)||races.length<2)throw new Error('Seleziona almeno due gare per pianificare una stagione.');
   if(races.length>100||new Set(races.map(r=>r.id)).size!==races.length)throw new Error('Selezione gare non valida.');
   const ordered=[...races].sort((a,b)=>a.date.localeCompare(b.date));
@@ -54,7 +54,7 @@ export function buildSeasonPlan(races,goal,today){
     for(const week of block.weeks)for(const w of week.workouts)byDate.set(w.date,{...w,theme:week.theme});
     start=dateAfter(1,endpoint.date);
   }
-  const base={...blocks[0].block,goal:overallGoal,raceDate:overallGoal.raceDate,startDate:today,estimatedRacePace:'Riferimenti diversi per ciascuna gara',weeks:schedule.map(week=>{
+  const base={...blocks[0].block,goal:{...overallGoal,coachProfile:cleanCoachProfile(goal.coachProfile,today)},raceDate:overallGoal.raceDate,startDate:today,estimatedRacePace:'Riferimenti diversi per ciascuna gara',weeks:schedule.map(week=>{
     const workouts=week.dates.map(date=>{const {theme,...w}=byDate.get(date);return w;});
     return {weekNumber:week.weekNumber,theme:byDate.get(week.dates[0]).theme,totalKm:round(workouts.reduce((n,w)=>n+(w.distanceKm||0),0)),workouts};
   })};

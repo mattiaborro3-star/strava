@@ -17,7 +17,7 @@ const hard=new Set(['Medio','Intervalli','Fartlek','Ritmo specifico']);
 const easyOnly=p=>runs(p).every(w=>!hard.has(w.type));
 
 test('optional personal context is sanitized and legacy profiles remain valid',()=>{
-  const p=cleanCoachProfile({...template,ageYears:'52',weightKg:'81.5',recoveryPattern:'slow',massLoadContext:'changed_more_demanding',birthDate:'1974-01-01',token:'not saved'});
+  const p=cleanCoachProfile({...template,ageYears:'52',weightKg:'81.5',recoveryPattern:'slow',massLoadContext:'changed_more_demanding',birthDate:'1974-01-01',token:'not saved'},'2026-12-22');
   assert.equal(p.ageYears,52);assert.equal(p.weightKg,81.5);
   assert.equal(p.recoveryPattern,'slow');
   assert.equal(p.massLoadContext,'changed_more_demanding');

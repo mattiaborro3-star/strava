@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import StravaDashboard from './StravaDashboard';
+import ShoeAdvisor from './ShoeAdvisor';
+import AthleteProfile from './AthleteProfile';
 import RaceStrategy from './RaceStrategy';
 import {cleanRaceStrategy} from '../shared/race-strategy.js';
 import {MobileNavigation,MobileCoachTabs,MobileMore,InstallHelp} from './MobileNavigation';
@@ -144,7 +146,7 @@ async function apiJson(response) {
 }
 
 function PrivacyInfo(){
-  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività indipendenti (manuali o file originali del dispositivo), le scarpe manuali, le gare, il profilo di allenamento dichiarato, i piani e i feedback facoltativi sulle sedute. Il coach non usa le attività Strava e non invia il profilo a modelli AI esterni.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
+  return <details className="text-sm text-slate-400 mt-4"><summary className="cursor-pointer">Privacy e gestione dei dati (beta)</summary><div className="space-y-2 mt-2"><p>Accedendo autorizzi RunCoach a leggere le tue corse e le scarpe associate. Le informazioni Strava sono mostrate nel tuo profilo durante la sessione, senza inviarle a Gemini. Il database conserva l'identificativo atleta, le attività indipendenti (manuali o file originali del dispositivo), le scarpe manuali, le gare, il profilo di allenamento dichiarato (compresi data di nascita, altezza e peso se inseriti), i piani e i feedback facoltativi sulle sedute. Il coach non usa le attività Strava e non invia il profilo a modelli AI esterni.</p><p>Puoi uscire dal tuo account oppure cancellare i dati salvati nella sezione Account. Per revocare l'autorizzazione, accedi alle <a className="underline" href="https://www.strava.com/settings/apps" target="_blank" rel="noreferrer">app collegate Strava</a>. Per il lancio pubblico sarà pubblicata l'informativa completa.</p></div></details>;
 }
 async function accountRequest(path,id,body){
   const res=await fetch(path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:{'X-RunCoach-Account':String(id),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -276,7 +278,14 @@ function AccountDashboard({account,onSessionLost}) {
   const isGeneratingPlan=false;
   const [planError,setPlanError]=useState(null);
   const [feedbackOpenId,setFeedbackOpenId]=useState(null);
-  const coachToday=localDate();
+  const [coachToday,setCoachToday]=useState(()=>localDate());
+  useEffect(()=>{
+    const tick=()=>setCoachToday(localDate());
+    const timer=setInterval(tick,60000);
+    window.addEventListener('focus',tick);
+    document.addEventListener('visibilitychange',tick);
+    return ()=>{clearInterval(timer);window.removeEventListener('focus',tick);document.removeEventListener('visibilitychange',tick);};
+  },[]);
   const coachReview=useMemo(()=>reviewCoachPlan(trainingPlan,coachToday),[trainingPlan,coachToday]);
   const coachProposal=useMemo(()=>proposeCoachAdaptation(trainingPlan,coachToday),[trainingPlan,coachToday]);
   const allPlans=useMemo(()=>[freePlan,seasonPlan,...races.map(r=>r.plan)].filter(Boolean),[freePlan,seasonPlan,races]);
@@ -696,7 +705,7 @@ function AccountDashboard({account,onSessionLost}) {
   // ==========================================================================
   // GENERAZIONE LOCALE DEL PIANO
   // ==========================================================================
-  const updateCoachProfile=(field,value)=>setFreeGoal(p=>({...p,coachProfile:{...(p.coachProfile || {}),[field]:value}}));
+  const updateCoachProfile=(field,value)=>setFreeGoal(p=>({...p,coachProfile:{...(p.coachProfile || {}),[field]:value,...(field==='birthDate'?{ageYears:null}:{})}}));
   const addRecord=value=>{const next=addPerformanceRecord(performanceRecords,value,coachToday);setPerformanceRecords(next);triggerNotice('success','Prestazione salvata nello storico.');};
   const useRecord=record=>{const profile=profileFromPerformance(freeGoal.coachProfile,record,coachToday);setFreeGoal(p=>({...p,coachProfile:profile}));triggerNotice('success','Riferimento aggiornato. I piani esistenti restano invariati.');};
 
@@ -1608,30 +1617,8 @@ function AccountDashboard({account,onSessionLost}) {
                   {(goalConfig.preferredDays??[]).length>0&&<label className="text-xs font-bold block">Giorno del lungo<select value={goalConfig.preferredLongDay??''} onChange={e=>setGoalConfig({...goalConfig,preferredLongDay:e.target.value===''?null:Number(e.target.value)})} className={`mt-1 w-full p-2 rounded-lg border font-normal ${inputBg}`}><option value="">Automatico</option>{[1,2,3,4,5,6,0].filter(d=>goalConfig.preferredDays.includes(d)).map(d=><option key={d} value={d}>{['Domenica','Lunedì','Martedì','Mercoledì','Giovedì','Venerdì','Sabato'][d]}</option>)}</select></label>}
                 </div>}
 
-                {hasRoadCoach(goalConfig.targetDistance) && <div className={`space-y-3 rounded-xl border p-3 ${bgSubCard}`}>
-                  <div>
-                    <h3 className="text-sm font-bold">Profilo atleta</h3>
-                    <p className={`text-xs mt-1 ${textMuted}`}>Inserisci le abitudini effettive delle ultime quattro settimane. Il profilo è condiviso tra piano libero e tutte le gare; aggiornarlo non modifica i piani già generati.</p>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      ['weeklyKm','Km medi / settimana','0','180','0.5','Es. 24'],
-                      ['usualRuns','Uscite abituali / sett.','0','7','1','Es. 3'],
-                      ['longestKm','Lungo recente (km)','0','100','0.5','Es. 10']
-                    ].map(([field,label,min,max,step,placeholder])=><label key={field} className="text-xs font-bold">{label}<input type="number" min={min} max={max} step={step} placeholder={placeholder} value={goalConfig.coachProfile?.[field] ?? ''} onChange={e=>updateCoachProfile(field,e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>)}
-                    <label className="text-xs font-bold">Età (facoltativa)<input type="number" min="1" max="120" step="1" placeholder="Anni" value={goalConfig.coachProfile?.ageYears??''} onChange={e=>updateCoachProfile('ageYears',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
-                    <label className="text-xs font-bold">Peso (facoltativo)<input type="number" min="25" max="300" step="0.1" placeholder="Kg" value={goalConfig.coachProfile?.weightKg??''} onChange={e=>updateCoachProfile('weightKg',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
-                    <label className="text-xs font-bold col-span-2">Recupero abituale<select value={goalConfig.coachProfile?.recoveryPattern??'unknown'} onChange={e=>updateCoachProfile('recoveryPattern',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="normal">Mi riprendo bene tra le uscite</option><option value="slow">Mi serve più tempo per recuperare</option><option value="returning">Sto riprendendo dopo una pausa</option></select></label>
-                    <label className="text-xs font-bold col-span-2">Peso e risposta al carico (facoltativo)<select value={goalConfig.coachProfile?.massLoadContext??'unknown'} onChange={e=>updateCoachProfile('massLoadContext',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="stable">Situazione stabile</option><option value="changed_no_difference">Peso variato, corsa percepita invariata</option><option value="changed_more_demanding">Peso variato, corsa percepita più impegnativa</option></select><span className={`font-normal block mt-1 ${textMuted}`}>Età e peso sono dati facoltativi salvati con il profilo. Il ritmo dipende dalla preparazione effettiva; nessun peso ideale o obiettivo di dimagrimento.</span></label>
-                    <label className="text-xs font-bold">Passo facile (facoltativo)<input type="text" placeholder="Es. 6:00" value={goalConfig.coachProfile?.easyPace ?? ''} onChange={e=>updateCoachProfile('easyPace',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
-                    <label className="text-xs font-bold">Distanza di riferimento<select value={goalConfig.coachProfile?.referenceDistance??10} onChange={e=>updateCoachProfile('referenceDistance',Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value={5}>5 km</option><option value={10}>10 km</option></select></label>
-                    <label className="text-xs font-bold">Tempo recente (minuti)<input type="number" min={(goalConfig.coachProfile?.referenceDistance??10)===5?13:25} max={(goalConfig.coachProfile?.referenceDistance??10)===5?90:150} step="0.1" placeholder="Facoltativo" value={(goalConfig.coachProfile?.referenceDistance??10)===5?goalConfig.coachProfile?.recent5kMinutes??'':goalConfig.coachProfile?.recent10kMinutes??''} onChange={e=>updateCoachProfile((goalConfig.coachProfile?.referenceDistance??10)===5?'recent5kMinutes':'recent10kMinutes',e.target.value===''?null:Number(e.target.value))} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
-                    <label className="text-xs font-bold col-span-2">Tipo di prestazione<select value={goalConfig.coachProfile?.referenceEffort??'unknown'} onChange={e=>updateCoachProfile('referenceEffort',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}><option value="unknown">Non specificato</option><option value="controlled">Allenamento controllato</option><option value="race">Gara o test recente a sforzo competitivo</option></select><span className={`font-normal block mt-1 ${textMuted}`}>Solo una gara/test confermato permette di stimare un'equivalenza teorica.</span></label>
-                    <label className="text-xs font-bold col-span-2">Data della prestazione (facoltativa)<input type="date" max={coachToday} value={goalConfig.coachProfile?.referenceDate??''} onChange={e=>updateCoachProfile('referenceDate',e.target.value)} className={`mt-1 w-full px-3 py-2 rounded-lg border font-normal ${inputBg}`}/></label>
-                    <label className="col-span-2 flex gap-2 items-start text-xs"><input type="checkbox" checked={Boolean(goalConfig.coachProfile?.qualityExperience)} onChange={e=>updateCoachProfile('qualityExperience',e.target.checked)} className="mt-0.5 accent-[#FC4C02]"/>Sono già abituato a medi, ripetute o altri lavori di qualità.</label>
-                  </div>
-                  <p className={`text-xs ${textMuted}`}>Il carico non è una prescrizione medica. Se hai dolore o stai riprendendo dopo uno stop, non usare un piano specifico senza prima valutare il recupero.</p>
-                </div>}
+                {hasRoadCoach(goalConfig.targetDistance) && <AthleteProfile profile={freeGoal.coachProfile} onChange={updateCoachProfile} coachToday={coachToday} bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted}/>}
+
                 {!hasRoadCoach(goalConfig.targetDistance) && <p className={`text-xs ${textMuted}`}>Per maratona e trail resta per ora la logica conservativa precedente: il nuovo motore è in sperimentazione per 5K, 10K e mezza su strada.</p>}
 
                 {/* Focus Specifico */}
@@ -2011,6 +1998,7 @@ function AccountDashboard({account,onSessionLost}) {
               <form className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mt-5" onSubmit={(e) => {e.preventDefault(); const shoe={...newShoe,id:`shoe_${Date.now()}`,km:Number(newShoe.initialKm)||0};setShoes((p)=>[...p,shoe]);setNewShoe({brand:'',model:'',firstUse:new Date().toISOString().slice(0,10),initialKm:'0',lifespanKm:'700'});triggerNotice('success','Paio di scarpe aggiunto.');}}>
                 <input required value={newShoe.brand} onChange={(e)=>setNewShoe({...newShoe,brand:e.target.value})} placeholder="Marca" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input required value={newShoe.model} onChange={(e)=>setNewShoe({...newShoe,model:e.target.value})} placeholder="Modello" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="date" value={newShoe.firstUse} onChange={(e)=>setNewShoe({...newShoe,firstUse:e.target.value})} className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="number" min="0" value={newShoe.initialKm} onChange={(e)=>setNewShoe({...newShoe,initialKm:e.target.value})} placeholder="Km già percorsi" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><input type="number" min="100" value={newShoe.lifespanKm} onChange={(e)=>setNewShoe({...newShoe,lifespanKm:e.target.value})} placeholder="Durata stimata km" className={`px-3 py-2 rounded-xl border text-sm ${inputBg}`} /><button className="sm:col-span-2 lg:col-span-5 px-5 py-2.5 rounded-xl bg-[#FC4C02] text-white text-sm font-bold">Aggiungi paio</button>
               </form></div>
+            <ShoeAdvisor bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted} profile={freeGoal.coachProfile} races={races} today={coachToday} manualShoes={shoes.filter(isManualShoe)} activities={activities.filter(isIndependentActivity)}/>
             <div className="grid md:grid-cols-2 gap-3">{shoes.length===0 ? <div className={`md:col-span-2 p-8 text-center rounded-2xl border ${bgCard} ${textMuted}`}>Nessuna scarpa registrata. Sincronizza Strava dopo aver associato le scarpe alle tue corse.</div> : shoes.map(shoe=>{
               const mileage=shoeMileage(shoe,activities);
               const limit=Math.max(100,Number(shoe.lifespanKm)||700);
@@ -2035,7 +2023,9 @@ function AccountDashboard({account,onSessionLost}) {
             <div className="flex flex-wrap gap-3"><button onClick={logout} className="px-5 py-3 rounded-xl bg-[#FC4C02] text-white font-bold">Esci</button><button onClick={deleteAccount} className="px-5 py-3 rounded-xl border border-red-500/40 text-red-400 font-bold">Cancella dati e esci</button></div>
             <PrivacyInfo/>
             <div className="mobile-only"><InstallHelp bgCard={bgSubCard} textMuted={textMuted}/></div>
-          </div></div>
+          </div>
+          <AthleteProfile inAccount profile={freeGoal.coachProfile} onChange={updateCoachProfile} coachToday={coachToday} bgCard={bgCard} bgSubCard={bgSubCard} inputBg={inputBg} textMuted={textMuted}/>
+          </div>
         )}
 
       </main>
