@@ -1,6 +1,7 @@
 // Only independent manual/device data is persisted. Strava API payloads,
 // tokens and old AI-derived plans are deliberately excluded.
 import {cleanPerformanceRecords} from './coach-records.js';
+import {cleanRaceStrategy} from './race-strategy.js';
 import {cleanPlanKey,cleanRacePriority} from './coach-calendar.js';
 import {cleanPreferredDays,cleanPreferredLongDay} from './coach-schedule.js';
 import {cleanCoachProfile} from './coach-profile.js';
@@ -48,7 +49,7 @@ export function cleanAccountState(input={}){
   if(!input||typeof input!=='object')input={};
   return {activities:arr(input.activities,2000).filter(isIndependentActivity).map(cleanActivity).filter(a=>a.start_date && a.distance>0 && a.moving_time>0),
     shoes:arr(input.shoes,200).filter(isManualShoe).map(s=>({id:text(s.id,100),brand:text(s.brand,100),model:text(s.model,100),firstUse:date(s.firstUse),initialKm:finite(s.initialKm??s.km),lifespanKm:finite(s.lifespanKm||700,100,10000)})),
-    races:arr(input.races,100).filter(r=>r && /^race_/.test(String(r.id)) && date(r.date)).map(r=>({id:text(r.id,100),name:text(r.name),date:date(r.date),distance:text(r.distance,40),target:text(r.target),priority:cleanRacePriority(r.priority),plan:cleanPlan(r.plan),...(r.coachGoal&&typeof r.coachGoal==='object'?{coachGoal:{...cleanGoal(r.coachGoal),raceId:text(r.id,100),raceName:text(r.name),raceDate:date(r.date),targetDistance:text(r.distance,40)||'10K',targetTimeOrPace:text(r.target),coachProfile:null}}:{})})),
+    races:arr(input.races,100).filter(r=>r && /^race_/.test(String(r.id)) && date(r.date)).map(r=>({id:text(r.id,100),name:text(r.name),date:date(r.date),distance:text(r.distance,40),target:text(r.target),priority:cleanRacePriority(r.priority),plan:cleanPlan(r.plan),...(cleanRaceStrategy(r.strategy,r.distance)?{strategy:cleanRaceStrategy(r.strategy,r.distance)}:{}),...(r.coachGoal&&typeof r.coachGoal==='object'?{coachGoal:{...cleanGoal(r.coachGoal),raceId:text(r.id,100),raceName:text(r.name),raceDate:date(r.date),targetDistance:text(r.distance,40)||'10K',targetTimeOrPace:text(r.target),coachProfile:null}}:{})})),
     goalConfig:cleanGoal(input.goalConfig),trainingPlan:cleanPlan(input.trainingPlan),seasonPlan:cleanSeasonPlan(input.seasonPlan),calendarPlanKey:cleanPlanKey(input.calendarPlanKey),performanceRecords:cleanPerformanceRecords(input.performanceRecords)};
 }
 export function legacyState(storage, athleteName){
