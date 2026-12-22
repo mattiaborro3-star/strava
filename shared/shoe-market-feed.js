@@ -21,5 +21,11 @@ export function validateMarketFeed(raw,{today=new Date().toISOString().slice(0,1
   return out;
 }
 export function attachMarket(catalog,overrides={}){
-  return catalog.map(shoe=>({...shoe,market:overrides[shoe.id]||{...shoe.market,checkedAt:SNAPSHOT_DATE,source:'snapshot',imageAuthorized:false}}));
+  return catalog.map(shoe=>{
+    const fallback={...shoe.market,checkedAt:SNAPSHOT_DATE,source:'snapshot',imageAuthorized:false,imagePreview:Boolean(https(shoe.market.imageUrl)&&https(shoe.market.imageSource))};
+    const update=overrides[shoe.id];
+    if(!update)return {...shoe,market:fallback};
+    const authorized=update.imageAuthorized===true&&Boolean(https(update.imageUrl)&&https(update.imageSource));
+    return {...shoe,market:{...fallback,...update,imageAuthorized:authorized,imagePreview:!authorized&&fallback.imagePreview,imageUrl:authorized?update.imageUrl:fallback.imageUrl,imageSource:authorized?update.imageSource:fallback.imageSource}};
+  });
 }

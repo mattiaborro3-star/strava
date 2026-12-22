@@ -1,21 +1,24 @@
 // Dati editoriali pubblicabili come riferimenti: offerte/listini osservati, non feed live.
-// Le foto sono link alle schede originali, mai incorporate senza un feed autorizzato.
+// Le anteprime fotografiche sono URL di riferimento sulle fonti originali, non copie locali né dichiarazioni di licenza.
 export const MARKET_CHECKED='22/12/2026';
 export const SHOE_MARKET={
   "nike-vomero-18": {
     "min":111.99,"max":159.99,
     "priceSource":"https://www.nike.com/it/t/scarpa-da-running-su-strada-nike-vomero-18-uomo-SMtmxlKz/HM6803-114",
-    "imageSource":"https://www.nike.com/it/t/scarpa-da-running-su-strada-nike-vomero-18-uomo-SMtmxlKz/HM6803-114"
+    "imageUrl":"https://www.cosmossport.gr/3190894-product_large/nike-m-vomero-18-shoes.jpg",
+    "imageSource":"https://www.cosmossport.gr/en/526950-nike-m-vomero-18-shoes.html"
   },
   "puma-velocity-nitro-4": {
     "min":96.99,"max":129.99,
     "priceSource":"https://www.sportsshoes.com/it-it/product/pum3082/puma-velocity-nitro-4-uomo-scarpe-da-running---ss26",
-    "imageSource":"https://www.sportsshoes.com/it-it/product/pum3082/puma-velocity-nitro-4-uomo-scarpe-da-running---ss26"
+    "imageUrl":"https://www.check-point-store.it/cdn/shop/files/VELOCITY_NITRO_4_311140_06_Image_1.jpg?v=1770911304&width=2048",
+    "imageSource":"https://www.check-point-store.it/en/products/velocity-nitro-4-311140-06"
   },
   "on-cloudmonster-2": {
     "min":150,"max":190,
     "priceSource":"https://www.on.com/it-it/products/cloudmonster-2-m-3me1012/mens",
-    "imageSource":"https://www.on.com/it-it/products/cloudmonster-2-m-3me1012/mens"
+    "imageUrl":"https://images.ctfassets.net/hnk2vsx53n6l/5Djt5G367gJwPXINVW9duZ/a28cf7f734243e0fb1ed6897f7f1724d/cef0fe2d4195560075ae527a9da433e9540c9714.png?f=center&fit=fill&fm=png&h=1800&q=80&w=1800",
+    "imageSource":"https://www.on.com/en-us/products/cloudmonster-2-m-3me1012"
   },
   "asics-gel-pulse-16": {
     "min": 55,

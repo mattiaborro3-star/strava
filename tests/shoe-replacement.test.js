@@ -9,7 +9,7 @@ test('market catalog has 27 unique exact models, photos and price references',()
  assert.equal(MARKET_CHECKED,'22/12/2026');
  for(const s of REPLACEMENT_CATALOG){
   assert.ok(s.market.min>0&&s.market.max>=s.market.min);
-  for(const key of ['priceSource','imageSource'])assert.match(s.market[key],/^https:\/\//);
+  for(const key of ['priceSource','imageSource','imageUrl'])assert.match(s.market[key],/^https:\/\//);
  }
 });
 test('five unique suitable road replacements, excludes original model and keeps variety',()=>{

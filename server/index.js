@@ -109,7 +109,7 @@ app.post('/api/account/delete',async(req,res)=>{
 });
 app.post('/api/coach/generate',(_req,res)=>res.status(410).json({error:'Gemini disabilitato. Usa il piano automatico.'}));
 app.get('/api/shoe-market',async(_req,res)=>{res.set('Cache-Control','public, max-age=300');res.json({items:await authorizedShoeMarket()});});
-app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.8.1',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
+app.get('/api/health', (_req, res) => res.json({ ok: true,version:'3.8.2',stravaConfigured:configured,geminiConfigured:false,databaseConfigured:Boolean(process.env.DATABASE_URL) }));
 app.listen(PORT, () => console.log(`RunCoach API server in ascolto su http://localhost:${PORT}`));
 
 function cryptoRandom() { return randomBytes(24).toString('hex'); }
