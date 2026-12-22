@@ -50,10 +50,27 @@ export function recentIndependentTraining(activities,today){
  if(bins.some(n=>!n)||count<4)return null;
  return {weeklyKm:Math.min(250,Math.round(km/4*10)/10),usualRuns:Math.min(7,Math.round(count/4*10)/10),longestKm:Math.round(longest*10)/10,count};
 }
+// Only pairs declared independently by the athlete. Filter provenance before
+// reading model names; never offer the catalog itself or Strava gear as owned.
+export function ownedReplacementOptions(shoes){
+ const seen=new Set(), own=[];
+ for(const shoe of Array.isArray(shoes)?shoes:[]){
+  if(!shoe||typeof shoe.id!=='string'||!/^shoe_/.test(shoe.id)||shoe.stravaGearId||shoe.stravaId||shoe.gear_id||shoe.stravaAthleteId||(shoe.source&&shoe.source!=='manual')||seen.has(shoe.id))continue;
+  const title=bounded([bounded(shoe.brand),bounded(shoe.model)].filter(Boolean).join(' '));
+  if(!title)continue;
+  const firstUse=typeof shoe.firstUse==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(shoe.firstUse)?shoe.firstUse:'';
+  seen.add(shoe.id);own.push({id:shoe.id,title,firstUse});
+ }
+ const counts=own.reduce((m,p)=>(m[p.title]=(m[p.title]||0)+1,m),Object.create(null)), sequence=Object.create(null);
+ return own.map(p=>{
+   const n=sequence[p.title]=(sequence[p.title]||0)+1;
+   return {...p,label:counts[p.title]>1?`${p.title} · paio ${n}${p.firstUse?' ('+p.firstUse.split('-').reverse().join('/')+')':''}`:p.title};
+ });
+}
 export function initialReplacementProfile(profile={},raceOptions=[],manualShoes=[],today){
  const p=profile&&profile.source!=='strava'&&!profile.stravaId&&!profile.stravaAthleteId?profile:{};
- const own=(Array.isArray(manualShoes)?manualShoes:[]).filter(s=>s&&/^shoe_/.test(s.id||'')&&!s.stravaGearId&&!s.gear_id&&s.source!=='strava');
- const current=own.length===1?bounded(`${own[0].brand||''} ${own[0].model||''}`):'';
+ const own=ownedReplacementOptions(manualShoes);
+ const current=own.length===1?own[0].title:'';
  return {current,weeklyKm:p.weeklyKm??'',usualRuns:p.usualRuns??'',longestKm:p.longestKm??'',ageYears:cleanCoachProfile(p,today)?.ageYears??'',weightKg:p.weightKg??'',heightCm:p.heightCm??'',goal:raceOptions[0]?.category||'none',
   surface:raceOptions[0]?.category==='trail'?'trail':'road',use:'daily',feel:'any',support:'any',width:'any',budget:0,experience:'unknown',load:p.massLoadContext==='changed_more_demanding'||p.recoveryPattern==='slow'||p.recoveryPattern==='returning'?'comfort':'unknown'};
 }

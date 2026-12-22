@@ -1,4 +1,4 @@
-# RunCoach AI 3.8.0 – beta multiutente
+# RunCoach AI 3.8.1 – beta multiutente
 La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
 ## Configurazione (Supabase)
@@ -7,11 +7,15 @@ La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve 
 3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
 4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
 5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse indipendenti; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse indipendenti (manuali e file originali del dispositivo), mai sulle API Strava.
-6. Dopo il merge in produzione, verificare /api/health (version 3.8.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+6. Dopo il merge in produzione, verificare /api/health (version 3.8.1; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
 7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
 ## Migrazione 2.1
 La vecchia app salvava dati nel browser senza un identificativo atleta verificato. Se il nome della sessione corrisponde a quello del vecchio browser e il profilo cloud è vuoto, viene offerta un'importazione esplicita, limitata a gare, attività manuali e scarpe manuali. I vecchi piani derivati da Strava/Gemini e i dati importati da Strava non vengono migrati: risincronizzare e rigenerare. Non cancellare i dati locali prima della verifica della migrazione. Le attività Strava sono visibili nella sessione; la soglia scarpe Strava modificata localmente non persiste tra sessioni. L'importazione/esportazione JSON comprende solo attività indipendenti.
+
+## Correzione 3.8.1
+
+Il menu Paio da sostituire mostra soltanto i paia registrati manualmente in Le mie scarpe, identificati con l'ID del proprio paio. Se non esiste un paio indipendente, il consulente invita ad aggiungerlo e non genera suggerimenti; il monitoraggio delle scarpe sincronizzate Strava resta invariato. Il profilo aggiornato non modifica i piani già salvati.
 
 ## Novità 3.8.0 — Profilo atleta e consulente scarpe
 

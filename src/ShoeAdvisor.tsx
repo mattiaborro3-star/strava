@@ -1,7 +1,7 @@
 import React,{useState,useMemo,useEffect} from 'react';
 import {ChevronDown,ExternalLink,Footprints,Sparkles} from 'lucide-react';
 import {SHOE_USES,SHOE_FEEL,SHOE_SUPPORT} from '../shared/shoe-advisor.js';
-import {GOALS,initialReplacementProfile,independentRaceOptions,recommendReplacement,recentIndependentTraining,REPLACEMENT_CATALOG} from '../shared/shoe-replacement.js';
+import {GOALS,initialReplacementProfile,independentRaceOptions,recommendReplacement,recentIndependentTraining,REPLACEMENT_CATALOG,ownedReplacementOptions} from '../shared/shoe-replacement.js';
 import {MARKET_CHECKED} from '../shared/shoe-market.js';
 import {attachMarket} from '../shared/shoe-market-feed.js';
 
@@ -33,6 +33,9 @@ function ShoeCard({shoe,index,bgSubCard,textMuted}:any){
 }
 export default function ShoeAdvisor({bgCard,bgSubCard,inputBg,textMuted,profile,races,today,manualShoes,activities=[]}:any){
  const raceOptions=useMemo(()=>independentRaceOptions(races,today),[races,today]);
+ const ownedOptions=useMemo(()=>ownedReplacementOptions(manualShoes),[manualShoes]);
+ const [selectedShoeId,setSelectedShoeId]=useState(()=>ownedOptions.length===1?ownedOptions[0].id:'');
+ const selectedShoe=ownedOptions.find(s=>s.id===selectedShoeId);
  const [query,setQuery]=useState(()=>initialReplacementProfile(profile,raceOptions,manualShoes,today));
  const [selectedRace,setSelectedRace]=useState(raceOptions[0]?.id||'');
  const [open,setOpen]=useState(false);
@@ -42,9 +45,9 @@ export default function ShoeAdvisor({bgCard,bgSubCard,inputBg,textMuted,profile,
  const sharedAge=initialReplacementProfile(profile,[],[],today).ageYears;
  const observed=useMemo(()=>recentIndependentTraining(activities,today),[activities,today]);
  const auto=Boolean(useObserved&&observed);
- const effectiveQuery={...query,ageYears:sharedAge,...(auto?{weeklyKm:observed.weeklyKm,usualRuns:observed.usualRuns,longestKm:observed.longestKm}:{})};
+ const effectiveQuery={...query,current:selectedShoe?.title||'',ageYears:sharedAge,...(auto?{weeklyKm:observed.weeklyKm,usualRuns:observed.usualRuns,longestKm:observed.longestKm}:{})};
  const catalog=useMemo(()=>attachMarket(REPLACEMENT_CATALOG,marketOverrides),[marketOverrides]);
- const result=submitted?recommendReplacement(effectiveQuery,catalog):null;
+ const result=submitted&&selectedShoe?recommendReplacement(effectiveQuery,catalog):null;
  useEffect(()=>{
   if(!open)return;
   let active=true;
@@ -58,16 +61,25 @@ export default function ShoeAdvisor({bgCard,bgSubCard,inputBg,textMuted,profile,
   setSelectedRace(next?.id||'');
   setQuery(q=>({...q,goal:next?.category||'none'}));
  },[selectedRace,raceOptions]);
+ useEffect(()=>{
+  if(selectedShoeId&&!selectedShoe){setSelectedShoeId('');setSubmitted(false);return;}
+  if(!selectedShoeId&&ownedOptions.length===1)setSelectedShoeId(ownedOptions[0].id);
+ },[selectedShoeId,selectedShoe,ownedOptions]);
  const update=(field,value)=>setQuery(q=>({...q,[field]:value}));
  const reset=()=>{setQuery(initialReplacementProfile(profile,raceOptions,manualShoes,today));setSelectedRace(raceOptions[0]?.id||'');setUseObserved(true);};
  const sourceSummary=[effectiveQuery.weeklyKm!==''&&effectiveQuery.weeklyKm!=null?`${effectiveQuery.weeklyKm} km/sett.`:null,effectiveQuery.usualRuns!==''&&effectiveQuery.usualRuns!=null?`${effectiveQuery.usualRuns} uscite`:null,effectiveQuery.longestKm!==''&&effectiveQuery.longestKm!=null?`lungo ${effectiveQuery.longestKm} km`:null].filter(Boolean).join(' · ');
  return <section className={`rounded-2xl border p-4 sm:p-5 ${bgCard}`}>
   <button type="button" onClick={()=>setOpen(!open)} aria-expanded={open} className="flex items-center justify-between w-full text-left gap-3"><span className="flex items-center gap-3 min-w-0"><span className="p-2.5 rounded-xl bg-[#FC4C02]/10 text-[#FC4C02]"><Sparkles className="w-5 h-5"/></span><span className="min-w-0"><span className="block text-lg font-extrabold">Consulente scarpe</span><span className={`block text-xs ${textMuted} mt-1`}>Trova cinque alternative al tuo paio attuale</span></span></span><ChevronDown className={`w-5 h-5 shrink-0 ${textMuted} ${open?'rotate-180':''}`}/></button>
   {open&&<div className="space-y-4 mt-4">
-    <form className="space-y-3" onSubmit={e=>{e.preventDefault();setSubmitted(true);}}>
+    <form className="space-y-3" onSubmit={e=>{e.preventDefault();if(selectedShoe)setSubmitted(true);}}>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-xs font-bold">Paio da sostituire <input value={query.current} onChange={e=>update('current',e.target.value)} maxLength={100} placeholder="Marca e modello" list="shoe-model-options" className={`mt-1 block w-full rounded-xl p-2.5 border text-sm font-normal ${inputBg}`}/></label>
-        <datalist id="shoe-model-options">{REPLACEMENT_CATALOG.map(s=><option key={s.id} value={s.brand+' '+s.model}/>)}</datalist>
+        <label className="block text-xs font-bold">Paio da sostituire
+          <select required disabled={ownedOptions.length===0} value={selectedShoe?.id||''} onChange={e=>{setSelectedShoeId(e.target.value);if(!e.target.value)setSubmitted(false);}} className={`mt-1 block w-full min-w-0 rounded-xl p-2.5 border text-sm font-normal disabled:opacity-60 ${inputBg}`}>
+            <option value="">{ownedOptions.length?'Seleziona un tuo paio':'Nessun paio disponibile'}</option>
+            {ownedOptions.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
+          <span className={`font-normal block mt-1 ${textMuted}`}>{ownedOptions.length?'Paia dichiarati nelle tue scarpe, non modelli del catalogo.':'Registra manualmente un paio che possiedi per usarlo nel consulente. Le scarpe Strava restano nel monitoraggio usura.'} <a href="#shoe-add-form" className="text-[#FC4C02] underline font-bold">Aggiungi un paio</a></span>
+        </label>
         <Field label="Uso principale" value={query.use} onChange={v=>update('use',v)} items={pairs(SHOE_USES)} inputBg={inputBg}/>
         <Field label="Terreno" value={query.surface} onChange={v=>update('surface',v)} items={ [['road','Strada e asfalto'],['trail','Sentieri e trail']] } inputBg={inputBg}/>
         <Field label="Gara o obiettivo" value={selectedRace?'race:'+selectedRace:query.goal} onChange={v=>{const r=raceOptions.find(r=>'race:'+r.id===v);setSelectedRace(r?.id||'');update('goal',r?.category||v);if((r?.category||v)==='trail')update('surface','trail');}} items={[...raceOptions.map(r=>['race:'+r.id,`${r.name||GOALS[r.category]} · ${r.date.split('-').reverse().join('/')}`]),...pairs(GOALS)]} inputBg={inputBg}/>
@@ -90,7 +102,7 @@ export default function ShoeAdvisor({bgCard,bgSubCard,inputBg,textMuted,profile,
         <Field label="Calzata" value={query.width} onChange={v=>update('width',v)} items={ [['any','Indifferente'],['wide','Variante larga']] } inputBg={inputBg}/>
         <Field label="Budget di listino" value={query.budget} onChange={v=>update('budget',Number(v))} items={[[0,'Nessun limite'],...[100,120,150,160,180,200,250,300].map(n=>[n,'Fino a '+n+' €'])]} inputBg={inputBg}/>
       </div></details>
-      <button type="submit" className="w-full sm:w-auto flex justify-center items-center gap-2 rounded-xl bg-[#FC4C02] text-white px-5 py-3 text-sm font-bold"><Sparkles className="h-4 w-4"/>{submitted?'Aggiorna suggerimenti':'Trova le mie cinque alternative'}</button>
+      <button type="submit" disabled={!selectedShoe} className="disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto flex justify-center items-center gap-2 rounded-xl bg-[#FC4C02] text-white px-5 py-3 text-sm font-bold"><Sparkles className="h-4 w-4"/>{submitted?'Aggiorna suggerimenti':'Trova le mie cinque alternative'}</button>
     </form>
     {result&&<div aria-live="polite" className="space-y-3">
       <p className={`text-xs ${textMuted}`}>Suggerimenti aggiornati automaticamente con le scelte e i dati disponibili.</p>

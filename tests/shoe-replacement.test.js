@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {REPLACEMENT_CATALOG,recommendReplacement,recentIndependentTraining,initialReplacementProfile,independentRaceOptions,cleanReplacementProfile} from '../shared/shoe-replacement.js';
+import {REPLACEMENT_CATALOG,recommendReplacement,recentIndependentTraining,ownedReplacementOptions,initialReplacementProfile,independentRaceOptions,cleanReplacementProfile} from '../shared/shoe-replacement.js';
 import {MARKET_CHECKED} from '../shared/shoe-market.js';
 
 test('market catalog has 27 unique exact models, photos and price references',()=>{
@@ -62,4 +62,17 @@ test('recent load uses only independent activities, all four weekly buckets and 
  assert.deepEqual(recentIndependentTraining([...entries,entries[0],strava],today),{weeklyKm:10,usualRuns:1,longestKm:10,count:4});
  assert.equal(recentIndependentTraining(entries.slice(0,3),today),null);
  assert.deepEqual(recentIndependentTraining([...entries,{...entries[0],id:'manual_new',distance:12000}],today),{weeklyKm:13,usualRuns:1.3,longestKm:12,count:5});
+});
+
+test('owned shoe selector exposes only actual independently registered pairs, distinguished by ID',()=>{
+ const strava={id:'shoe_1',source:'strava',get brand(){throw Error('Strava model accessed')},get model(){throw Error('Strava model accessed')}};
+ const imported={id:'shoe_2',stravaGearId:'g42',get model(){throw Error('Strava model accessed')}};
+ const own=[{id:'shoe_3',brand:'HOKA',model:'Clifton 10',firstUse:'2026-01-01'},{id:'shoe_4',brand:'HOKA',model:'Clifton 10',firstUse:'2026-08-01'},{id:'shoe_5',brand:'My Brand',model:'My model'}];
+ const choices=ownedReplacementOptions([strava,imported,...own,{id:'catalogue_1',brand:'ASICS',model:'Novablast 5'},own[0]]);
+ assert.deepEqual(choices.map(c=>c.id),['shoe_3','shoe_4','shoe_5']);
+ assert.equal(choices[0].title,'HOKA Clifton 10');assert.notEqual(choices[0].label,choices[1].label);
+ assert.equal(choices[2].label,'My Brand My model');
+ const result=recommendReplacement({current:choices[0].title,weeklyKm:32,goal:'half'});
+ assert.ok(!result.choices.some(s=>s.id==='hoka-clifton-10'));
+ assert.deepEqual(ownedReplacementOptions([strava,imported]),[]);
 });
