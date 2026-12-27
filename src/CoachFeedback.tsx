@@ -1,21 +1,25 @@
 import React,{useState} from 'react';
+import {ACTUAL_WORKOUT_TYPES} from '../shared/coach-feedback.js';
 
 // Only athlete-entered feedback. The form does not read connected activity data.
 export function CoachFeedbackForm({workout,inputBg,textMuted,onSave,onCancel}) {
-  const [status,setStatus]=useState(workout.feedback?.status||'');
+  const extra=workout.type==='Riposo';
+  const [status,setStatus]=useState(workout.feedback?.status||(extra?'changed':''));
+  const [actualType,setActualType]=useState(workout.feedback?.actualType||'');
   const [recovery,setRecovery]=useState(workout.feedback?.recovery||'');
   const [rpe,setRpe]=useState(workout.feedback?.rpe??'');
   const [actualKm,setActualKm]=useState(workout.feedback?.actualKm??'');
   const [ack,setAck]=useState(false);
   const oldStop=workout.feedback?.recovery==='stop';
-  const canSave=Boolean(status&&recovery&&(status==='skipped'||Number.isInteger(Number(rpe))&&Number(rpe)>=1&&Number(rpe)<=10)&&
+  const canSave=Boolean(status&&recovery&&(status!=='changed'||actualType)&&(status==='skipped'||Number.isInteger(Number(rpe))&&Number(rpe)>=1&&Number(rpe)<=10)&&
     (status==='skipped'||actualKm===''||Number.isFinite(Number(actualKm))&&Number(actualKm)>=0&&Number(actualKm)<=100)&&(!oldStop||recovery==='stop'||ack));
-  return <form className="space-y-3 border-t border-slate-500/20 pt-3 mt-3" onSubmit={e=>{e.preventDefault();if(canSave)onSave({status,recovery,rpe:status==='skipped'?null:Number(rpe),actualKm:status==='skipped'?0:actualKm===''?null:Number(actualKm)});}}>
-    <h5 className="text-sm font-bold">Come è andata la seduta?</h5>
+  return <form className="space-y-3 border-t border-slate-500/20 pt-3 mt-3" onSubmit={e=>{e.preventDefault();if(canSave)onSave({status,recovery,rpe:status==='skipped'?null:Number(rpe),actualKm:status==='skipped'?0:actualKm===''?null:Number(actualKm),actualType:status==='changed'?actualType:undefined});}}>
+    <h5 className="text-sm font-bold">{extra?'Che allenamento hai svolto nel giorno di riposo?':'Come è andata la seduta?'}</h5>
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="text-xs font-bold">Esito<select value={status} onChange={e=>setStatus(e.target.value)} className={`w-full mt-1 p-2 rounded-lg border font-normal ${inputBg}`} required>
-        <option value="">Seleziona</option><option value="completed">Completata</option><option value="partial">Accorciata o interrotta</option><option value="skipped">Saltata</option>
-      </select></label>
+      {!extra&&<label className="text-xs font-bold">Esito<select value={status} onChange={e=>setStatus(e.target.value)} className={`w-full mt-1 p-2 rounded-lg border font-normal ${inputBg}`} required>
+        <option value="">Seleziona</option><option value="completed">Completata</option><option value="partial">Accorciata o interrotta</option><option value="changed">Allenamento diverso dal previsto</option><option value="skipped">Saltata</option>
+      </select></label>}
+      {status==='changed'&&<label className="text-xs font-bold">Allenamento svolto<select required value={actualType} onChange={e=>setActualType(e.target.value)} className={`w-full mt-1 p-2 rounded-lg border font-normal ${inputBg}`}><option value="">Scegli tipo di corsa</option>{ACTUAL_WORKOUT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></label>}
       <label className="text-xs font-bold">Come ti senti?<select value={recovery} onChange={e=>setRecovery(e.target.value)} className={`w-full mt-1 p-2 rounded-lg border font-normal ${inputBg}`} required>
         <option value="">Seleziona</option><option value="good">Bene, recupero normale</option><option value="tired">Più stanco del previsto</option><option value="poor">Molto affaticato, non recuperato</option><option value="stop">Devo interrompere e rivalutare</option>
       </select></label>
@@ -26,12 +30,24 @@ export function CoachFeedbackForm({workout,inputBg,textMuted,onSave,onCancel}) {
     </div>
     {recovery==='stop'&&<p className="text-xs text-amber-500">Sospendi le sedute; in presenza di dolore, malessere o altri sintomi insoliti, valuta la situazione con un professionista prima di riprendere.</p>}
     {oldStop&&recovery&&recovery!=='stop'&&<label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)} className="mt-0.5 accent-[#FC4C02]"/>Ho rivalutato il problema e non sto chiedendo al coach di autorizzare la ripresa.</label>}
-    <p className={`text-xs ${textMuted}`}>Il feedback è facoltativo e viene salvato con il tuo piano nell'account. Non inserire diagnosi o dettagli medici. Non cambia automaticamente gli allenamenti.</p>
-    <div className="flex gap-2 justify-end"><button type="button" onClick={onCancel} className="px-3 py-2 rounded-lg border text-xs font-bold">Annulla</button><button type="submit" disabled={!canSave} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold disabled:opacity-40">Salva feedback</button></div>
+    <p className={`text-xs ${textMuted}`}>Il coach usa i dati che dichiari per adattare le prossime sedute, se necessario. Non recupera i km mancanti e non modifica le gare o lo storico.</p>
+    <div className="flex gap-2 justify-end"><button type="button" onClick={onCancel} className="px-3 py-2 rounded-lg border text-xs font-bold">Annulla</button><button type="submit" disabled={!canSave} className="px-3 py-2 rounded-lg bg-[#FC4C02] text-white text-xs font-bold disabled:opacity-40">Salva e aggiorna piano</button></div>
   </form>;
 }
 export function FeedbackSummary({feedback,textMuted}) {
   if(!feedback)return null;
-  const labels={completed:'Completata',partial:'Accorciata',skipped:'Saltata',good:'Recupero normale',tired:'Più stanco del previsto',poor:'Recupero insufficiente',stop:'Da rivalutare prima di riprendere'};
-  return <p className={`text-xs mt-2 ${textMuted}`}>{labels[feedback.status]} · {labels[feedback.recovery]}{feedback.rpe? ` · RPE ${feedback.rpe}/10`:''}{feedback.actualKm!==null&&feedback.actualKm!==undefined?` · ${feedback.actualKm.toLocaleString('it-IT')} km effettivi`:''}</p>;
+  const labels={completed:'Completata',partial:'Accorciata',changed:'Svolta diversamente',skipped:'Saltata',good:'Recupero normale',tired:'Più stanco del previsto',poor:'Recupero insufficiente',stop:'Da rivalutare prima di riprendere'};
+  return <p className={`text-xs mt-2 ${textMuted}`}>{labels[feedback.status]}{feedback.actualType?' · '+feedback.actualType:''} · {labels[feedback.recovery]}{feedback.rpe? ` · RPE ${feedback.rpe}/10`:''}{feedback.actualKm!==null&&feedback.actualKm!==undefined?` · ${feedback.actualKm.toLocaleString('it-IT')} km effettivi`:''}</p>;
+}
+
+export function FlexibleAdjustmentSummary({plan,textMuted}:any){
+ const a=plan?.flexAdjustment;
+ if(!a)return null;
+ const date=d=>new Intl.DateTimeFormat('it-IT',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T00:00:00Z'));
+ const reason=a.reason==='recovery'?'Recupero segnalato':a.reason==='overload'?'Carico effettivo diverso':'Seduta diversa o incompleta';
+ return <div className="rounded-xl border border-[#FC4C02]/30 bg-[#FC4C02]/5 p-3 space-y-1">
+   <p className="font-bold text-sm text-[#FC4C02]">Piano aggiornato dal coach · {date(a.appliedOn)}</p>
+   <p className="text-xs">{reason} · {a.affected} {a.affected===1?'seduta rivista':'sedute riviste'} · {a.beforeKm.toLocaleString('it-IT')} → {a.afterKm.toLocaleString('it-IT')} km</p>
+   <p className={`text-xs ${textMuted}`}>Modifiche entro il {date(a.through)}. Data dell’obiettivo e allenamenti registrati invariati.</p>
+ </div>;
 }

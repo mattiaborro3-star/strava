@@ -5,7 +5,7 @@ import {cleanRaceStrategy} from './race-strategy.js';
 import {cleanPlanKey,cleanRacePriority} from './coach-calendar.js';
 import {cleanPreferredDays,cleanPreferredLongDay} from './coach-schedule.js';
 import {cleanCoachProfile,cleanAccountProfile} from './coach-profile.js';
-import {cleanWorkoutFeedback,cleanCoachAdaptation} from './coach-feedback.js';
+import {cleanWorkoutFeedback,cleanCoachAdaptation,cleanFlexibleAdjustment} from './coach-feedback.js';
 const text=(v,max=200)=>typeof v==='string'?v.slice(0,max):'';
 const finite=(v,min=0,max=1000000)=>Number.isFinite(Number(v))?Math.max(min,Math.min(max,Number(v))):min;
 const date=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'') && Number.isFinite(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v ? v : '';
@@ -32,9 +32,9 @@ function cleanPlan(p){
   if (!p || !['manual','independent','profile'].includes(p.inputSource) || !['automatic','local'].includes(p.source) || !date(p.startDate) || !date(p.raceDate)) return null;
   const weeks=arr(p.weeks,105).filter(w=>w&&typeof w==='object').map(w=>({weekNumber:finite(w.weekNumber,1,105),theme:text(w.theme),totalKm:finite(w.totalKm,0,500),
     workouts:arr(w.workouts,7).filter(a=>a&&typeof a==='object').map(a=>({id:text(a.id,150),date:date(a.date),day:text(a.day,40),type:text(a.type,40),title:text(a.title),distanceOrDuration:text(a.distanceOrDuration),
-       ...(typeof a.distanceKm==='number' && Number.isFinite(a.distanceKm) ? {distanceKm:finite(a.distanceKm,0,500)}:{}), targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed),...(Array.isArray(p.seasonRaces)&&a.seasonLocked?{seasonLocked:true}:{}),...(Array.isArray(p.seasonRaces)&&/^race_[A-Za-z0-9_-]+$/.test(String(a.seasonRaceId||''))?{seasonRaceId:text(a.seasonRaceId,100)}:{}),...(p.inputSource==='profile'&&cleanWorkoutFeedback(a.feedback)?{feedback:cleanWorkoutFeedback(a.feedback)}:{})}))}));
+       ...(typeof a.distanceKm==='number' && Number.isFinite(a.distanceKm) ? {distanceKm:finite(a.distanceKm,0,500)}:{}), targetPace:text(a.targetPace),hrZone:text(a.hrZone),description:text(a.description,700),completed:Boolean(a.completed),...(typeof a.adjustedFromKm==='number'&&Number.isFinite(a.adjustedFromKm)&&a.adjustedFromKm>=0&&a.adjustedFromKm<=500?{adjustedFromKm:a.adjustedFromKm}:{}),...(Array.isArray(p.seasonRaces)&&a.seasonLocked?{seasonLocked:true}:{}),...(Array.isArray(p.seasonRaces)&&/^race_[A-Za-z0-9_-]+$/.test(String(a.seasonRaceId||''))?{seasonRaceId:text(a.seasonRaceId,100)}:{}),...(p.inputSource==='profile'&&cleanWorkoutFeedback(a.feedback)?{feedback:cleanWorkoutFeedback(a.feedback)}:{})}))}));
   return {source:p.source,inputSource:p.inputSource,raceId:/^race_/.test(String(p.raceId||''))?text(p.raceId,100):null,raceName:text(p.raceName),
-    startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal,p.startDate),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,4500),estimatedRacePace:text(p.estimatedRacePace),weeks,...(p.inputSource==='profile'&&cleanCoachAdaptation(p.adaptation)?{adaptation:cleanCoachAdaptation(p.adaptation)}:{})};
+    startDate:date(p.startDate),raceDate:date(p.raceDate),goal:cleanGoal(p.goal,p.startDate),planTitle:text(p.planTitle),coachAnalysis:text(p.coachAnalysis,4500),estimatedRacePace:text(p.estimatedRacePace),weeks,...(p.inputSource==='profile'&&cleanFlexibleAdjustment(p.flexAdjustment)?{flexAdjustment:cleanFlexibleAdjustment(p.flexAdjustment)}:{}),...(p.inputSource==='profile'&&cleanCoachAdaptation(p.adaptation)?{adaptation:cleanCoachAdaptation(p.adaptation)}:{})};
 }
 function cleanSeasonPlan(p){
   if(!p||p.raceId||p.inputSource!=='profile'||!Array.isArray(p.seasonRaces))return null;

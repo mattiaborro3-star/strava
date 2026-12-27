@@ -11,8 +11,9 @@ import { importDeviceFile, mergeIndependentImports } from '../shared/device-impo
 import { isRunningActivity, runningGearId, stravaShoeId, mergeStravaShoes, shoeMileage, shoeTitle } from '../shared/strava-shoes.js';
 import { coachProfileIssue } from '../shared/coach-profile.js';
 import {COACH_EVIDENCE} from '../shared/coach-evidence.js';
-import {recordCoachFeedback,reviewCoachPlan,proposeCoachAdaptation} from '../shared/coach-feedback.js';
-import {CoachFeedbackForm,FeedbackSummary} from './CoachFeedback';
+import {recordAndAdaptCoachFeedback,adaptRecordedPlan,reviewCoachPlan,proposeCoachAdaptation} from '../shared/coach-feedback.js';
+import {CoachFeedbackForm,FeedbackSummary,FlexibleAdjustmentSummary} from './CoachFeedback';
+import WorkoutMoveControl from './WorkoutMoveControl';
 import {CoachOverview,ExampleCoach} from './CoachOverview';
 import {separateCoachPlans,raceCoachGoal,setRaceCoachGoal,setRaceCoachPlan,coachPlanProgress,overlappingCoachPlans,coachPlanDeletionIssue,removeCoachPlan} from '../shared/coach-workspace.js';
 import CoachCalendar,{TodayWorkout} from './CoachCalendar';
@@ -573,17 +574,28 @@ function AccountDashboard({account,onSessionLost}) {
     if(key==='free')setFreePlan(plan);
     else if(key==='season')setSeasonPlan(plan);
     else setRaces(prev=>setRaceCoachPlan(prev,key,plan));
-    triggerNotice('success',message);
+    triggerNotice('success',typeof message==='function'?message(plan):message);
   };
-  const calendarFeedback=(key,id,value)=>changeCalendarPlan(key,p=>recordCoachFeedback(p,id,value,coachToday),'Feedback salvato nel piano.');
+  const calendarFeedback=(key,id,value)=>{let message='Feedback salvato.';changeCalendarPlan(key,p=>{const result=recordAndAdaptCoachFeedback(p,id,value,coachToday,{otherPaused:pausedPlans.some(x=>x!==p)});message=result.message;return result.plan;},()=>message);};
   const calendarComplete=(key,date)=>changeCalendarPlan(key,p=>toggleCalendarCompleted(p,date,coachToday),'Completamento aggiornato.');
   const calendarAdapt=key=>{
     if(coachPaused)throw new Error('Rivaluta prima il feedback di interruzione.');
     changeCalendarPlan(key,p=>{const proposal=proposeCoachAdaptation(p,coachToday);if(!proposal||proposal.mode!=='reduce')throw new Error('Non è più disponibile una proposta di recupero.');return proposal.plan;},'Proposta di recupero applicata al piano scelto.');
   };
+  const moveSessionAndReview=(plan,from,to)=>{
+    const hadFeedback=plan.weeks.some(w=>w.workouts.some(x=>x.date===from&&x.feedback));
+    const moved=moveCalendarWorkout(plan,from,to,coachToday,coachPaused);
+    const destination=moved.weeks.flatMap(w=>w.workouts).find(x=>x.date===to);
+    return hadFeedback?adaptRecordedPlan(moved,coachToday,{otherPaused:pausedPlans.some(x=>x!==plan),triggerId:destination?.id}).plan:moved;
+  };
+  const moveCurrentSession=(from,to)=>{
+    const moved=moveSessionAndReview(trainingPlan,from,to);setTrainingPlan(moved);setFeedbackOpenId(null);setPlanError(null);
+    const week=moved.weeks.find(w=>w.workouts.some(x=>x.date===to));if(week)setExpandedWeek(week.weekNumber);
+    triggerNotice('success','Seduta spostata: il calendario e il piano sono aggiornati.');
+  };
   const calendarMove=(key,from,to)=>{
     if(calendarPrimary?.key!==key)throw new Error('Scegli il piano da seguire prima di spostare la seduta.');
-    changeCalendarPlan(key,p=>moveCalendarWorkout(p,from,to,coachToday,coachPaused),'Seduta spostata nel calendario.');
+    changeCalendarPlan(key,p=>moveSessionAndReview(p,from,to),'Seduta spostata nel calendario.');
   };
   const showRacePlan = (race, regenerate = false) => {
     openRace(race);
@@ -726,9 +738,9 @@ function AccountDashboard({account,onSessionLost}) {
 
   const saveCoachFeedback=(workoutId,value)=>{
     try{
-      const updated=recordCoachFeedback(trainingPlan,workoutId,value,coachToday);
-      setTrainingPlan(updated);setFeedbackOpenId(null);setPlanError(null);
-      triggerNotice('success','Feedback salvato. Controlla la valutazione prima della prossima seduta.');
+      const result=recordAndAdaptCoachFeedback(trainingPlan,workoutId,value,coachToday,{otherPaused:otherPlanPaused});
+      setTrainingPlan(result.plan);setFeedbackOpenId(null);setPlanError(null);
+      triggerNotice('success',result.message);
     }catch(e){setPlanError(e.message);}
   };
   const applyCoachProposal=()=>{
@@ -741,7 +753,7 @@ function AccountDashboard({account,onSessionLost}) {
   const toggleWorkoutCompleted = (weekNum, workoutId) => {
     if (!trainingPlan) return;
     const workout=trainingPlan.weeks.find(w=>w.weekNumber===weekNum)?.workouts.find(w=>w.id===workoutId);
-    if(coachPaused&&workout?.date>coachToday)return;
+    if(!workout||workout.date>coachToday)return;
     setTrainingPlan((prev) => ({
       ...prev,
       weeks: prev.weeks.map((w) =>
@@ -1798,8 +1810,9 @@ function AccountDashboard({account,onSessionLost}) {
                     </details>}
                     {trainingPlan.inputSource==='profile'&&<div className={`p-4 rounded-xl border space-y-3 ${coachReview.mode==='pause'?'border-amber-500/60 bg-amber-500/5':bgSubCard}`}>
                       <div><h3 className="font-bold text-sm">Valutazione del recupero</h3><p className={`text-xs sm:text-sm mt-1 ${textMuted}`}>{coachReview.message}</p></div>
+                      <FlexibleAdjustmentSummary plan={trainingPlan} textMuted={textMuted}/>
                       {trainingPlan.adaptation&&<p className="text-xs text-amber-500">Piano rivisto il {formatDateIT(trainingPlan.adaptation.appliedOn+'T12:00:00')}. Rivaluta prima di proseguire dal {formatDateIT(trainingPlan.adaptation.reviewOn+'T12:00:00')}; le settimane successive sono indicative, non un'autorizzazione a riprendere il carico.</p>}
-                      {coachProposal&&!otherPlanPaused&&<div className="space-y-2 border-t border-slate-500/20 pt-3">
+                      {coachProposal?.affected>0&&!otherPlanPaused&&<div className="space-y-2 border-t border-slate-500/20 pt-3">
                         <p className="text-sm font-bold">Proposta per i prossimi 7 giorni: {coachProposal.beforeKm.toLocaleString('it-IT')} → {coachProposal.afterKm.toLocaleString('it-IT')} km</p>
                         <p className={`text-xs ${textMuted}`}>{coachProposal.affected} sedute future interessate; lo storico e la data della gara restano invariati. Applica solo se sei d'accordo.</p>
                         <button type="button" onClick={applyCoachProposal} className="bg-[#FC4C02] text-white px-3 py-2 rounded-lg font-bold text-xs">Applica il recupero consigliato</button>
@@ -1924,12 +1937,12 @@ function AccountDashboard({account,onSessionLost}) {
                                         </p>
                                       </div>
 
-                                      {!isRest && trainingPlan.inputSource==='profile' && wo.type!=='Gara' ? (
-                                        wo.date<=coachToday ? <button type="button" onClick={()=>setFeedbackOpenId(feedbackOpenId===wo.id?null:wo.id)} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border ${wo.feedback?'border-emerald-500 text-emerald-500':'border-slate-600 hover:border-[#FC4C02]'}`}>{wo.feedback?'Modifica feedback':'Dai feedback'}</button>
+                                      {trainingPlan.inputSource==='profile' && wo.type!=='Gara' ? (
+                                        wo.date<=coachToday ? <button type="button" onClick={()=>setFeedbackOpenId(feedbackOpenId===wo.id?null:wo.id)} className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border ${wo.feedback?'border-emerald-500 text-emerald-500':'border-slate-600 hover:border-[#FC4C02]'}`}>{wo.feedback?'Modifica feedback':isRest?'Registra allenamento extra':'Registra allenamento'}</button>
                                         : <span className="text-xs text-amber-500">{coachPaused?'Sospesa':trainingPlan.adaptation&&wo.date>trainingPlan.adaptation.reviewOn?'Indicativa · rivalutare':''}</span>
                                       ) : !isRest && (
                                         <button
-                                          disabled={coachPaused&&wo.date>coachToday}
+                                          disabled={wo.date>coachToday}
                                           onClick={() =>
                                             toggleWorkoutCompleted(week.weekNumber, wo.id)
                                           }
@@ -1953,8 +1966,9 @@ function AccountDashboard({account,onSessionLost}) {
                                         </button>
                                       )}
                                     </div>
+                                    <WorkoutMoveControl key={'move_'+wo.id+'_'+wo.title} plan={trainingPlan} workout={wo} today={coachToday} paused={coachPaused} inputBg={inputBg} textMuted={textMuted} onMove={to=>moveCurrentSession(wo.date,to)}/>
                                     {trainingPlan.inputSource==='profile'&&wo.feedback&&<FeedbackSummary feedback={wo.feedback} textMuted={textMuted}/>}
-                                    {trainingPlan.inputSource==='profile'&&feedbackOpenId===wo.id&&wo.date<=coachToday&&!isRest&&wo.type!=='Gara'&&<CoachFeedbackForm key={wo.id} workout={wo} inputBg={inputBg} textMuted={textMuted} onSave={value=>saveCoachFeedback(wo.id,value)} onCancel={()=>setFeedbackOpenId(null)}/>}
+                                    {trainingPlan.inputSource==='profile'&&feedbackOpenId===wo.id&&wo.date<=coachToday&&wo.type!=='Gara'&&<CoachFeedbackForm key={wo.id} workout={wo} inputBg={inputBg} textMuted={textMuted} onSave={value=>saveCoachFeedback(wo.id,value)} onCancel={()=>setFeedbackOpenId(null)}/>}
                                   </div>
                                 );
                               })}

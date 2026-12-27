@@ -1,4 +1,4 @@
-# RunCoach AI 3.8.2 – beta multiutente
+# RunCoach AI 3.9.0 – beta multiutente
 La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve restare sulla versione precedente finché il database e i controlli reali non sono pronti.
 
 ## Configurazione (Supabase)
@@ -7,11 +7,18 @@ La release mantiene il frontend React/Vite e l'OAuth Strava. La produzione deve 
 3. In Vercel > Settings > Environment Variables impostare `DATABASE_URL` come Secret, ambiente Production. Usare la URI **Shared transaction pooler**, username `runcoach_app.<project-ref>`, password del ruolo tecnico, host copiato dalla dashboard, port 6543. Il server impone TLS con verifica del certificato. Non aggiungere la URI a GitHub.
 4. Verificare che siano presenti STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET, STRAVA_REDIRECT_URI, APP_ORIGIN, SESSION_SECRET. Ruotare le credenziali precedentemente condivise prima di invitare utenti. Il callback rimane https://runcoach-ai-release-20.vercel.app/api/strava/callback.
 5. Gemini è disattivato: rimuovere GEMINI_API_KEY dal progetto se non serve altrove. Il coach locale usa esclusivamente le corse indipendenti; le attività Strava e le scarpe Strava sono ricaricate in memoria per l'atleta e non archiviate nel database. Non inviamo dati API a modelli AI. Le statistiche aggregate sono sulle corse indipendenti (manuali e file originali del dispositivo), mai sulle API Strava.
-6. Dopo il merge in produzione, verificare /api/health (version 3.8.2; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
+6. Dopo il merge in produzione, verificare /api/health (version 3.9.0; databaseConfigured true; stravaConfigured true; geminiConfigured false). Il controllo segnala presenza della configurazione, non connettività: accedere al profilo e salvare una gara per il test reale.
 7. Testare con due account, in due profili browser diversi: aggiungere dati distinti, ricaricare su altro dispositivo, uscire e rientrare; controllare che ogni atleta veda soltanto i propri dati. Verificare la funzione di cancellazione con dati di prova.
 
 ## Migrazione 2.1
 La vecchia app salvava dati nel browser senza un identificativo atleta verificato. Se il nome della sessione corrisponde a quello del vecchio browser e il profilo cloud è vuoto, viene offerta un'importazione esplicita, limitata a gare, attività manuali e scarpe manuali. I vecchi piani derivati da Strava/Gemini e i dati importati da Strava non vengono migrati: risincronizzare e rigenerare. Non cancellare i dati locali prima della verifica della migrazione. Le attività Strava sono visibili nella sessione; la soglia scarpe Strava modificata localmente non persiste tra sessioni. L'importazione/esportazione JSON comprende solo attività indipendenti.
+
+## Novità 3.9.0 — Coach flessibile
+
+- Calendario e piano: «Sposta data» su ogni seduta (anche già registrata), scegliendo una data nel periodo del piano; non è più limitato alla stessa settimana. Scambio di due sedute non sovrascrive i feedback. Le gare restano fisse e non si spostano sedute registrate nel futuro; si proteggono il recupero e lo scarico delle gare quando si pianifica in anticipo.
+- «Registra allenamento» permette di dichiarare il tipo effettivo, esito, km, RPE e recupero; nei giorni di riposo si può registrare un'uscita extra senza cancellare il riposo originariamente previsto.
+- «Salva e aggiorna piano» applica, quando indicato, modifiche conservative alle sedute successive entro sette giorni. Se cambia una seduta non significa che si debba riscrivere tutto il piano; nessun aumento automatico, nessun recupero forzato delle sedute perse. Dopo il periodo di recupero si rivaluta con nuovi feedback. La scheda mostra il volume prima/dopo e le sedute interessate.
+- Solo dati dichiarati dall'atleta; nessuna elaborazione delle attività Strava. Storico, obiettivi e altri piani sono preservati. La nuova informazione si salva nel JSON cloud corrente, senza migrazioni SQL. 
 
 ## Correzione 3.8.2
 
@@ -51,7 +58,7 @@ La vecchia app salvava dati nel browser senza un identificativo atleta verificat
 ## Novità 3.4.0
 - Calendario giornaliero, settimanale e mensile; scheda Allenamento di oggi nella dashboard.
 - Un solo piano da seguire alla volta, con altre sedute consultabili come alternative e gare con priorità facoltativa A/B/C.
-- Spostamenti compatibili nella stessa settimana di piano, feedback e proposte di recupero accessibili dal calendario.
+- Spostamenti compatibili anche tra settimane e correzioni storiche, feedback e adattamento delle sedute successive accessibili dal calendario.
 - Archivio facoltativo di record personali e riferimenti manuali recenti per il coach.
 - Campi opzionali nel documento account esistente; nessuna nuova migrazione SQL. Nessun dato Strava elaborato per il coach.
 - PWA, notifiche e coordinamento automatico tra programmi gara non inclusi.

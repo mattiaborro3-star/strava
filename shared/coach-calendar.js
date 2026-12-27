@@ -60,14 +60,15 @@ export function calendarDay(entries,races,primaryKey,date){
 export function calendarWeekSummary(plan,date,today){
   const dates=new Set(weekDates(date));
   const scheduled=allWorkouts(plan).filter(w=>dates.has(w.date)&&w.type!=='Riposo');
-  const comparable=scheduled.filter(w=>w.date<=today&&Number.isFinite(w.distanceKm)&&Number.isFinite(w.feedback?.actualKm));
+  const comparable=allWorkouts(plan).filter(w=>dates.has(w.date)&&(w.type!=='Riposo'||w.feedback)).filter(w=>w.date<=today&&Number.isFinite(w.distanceKm)&&Number.isFinite(w.feedback?.actualKm));
   return {sessions:scheduled.length,completed:scheduled.filter(w=>w.completed).length,
     reported:comparable.length,reportedPlannedKm:round(comparable.reduce((n,w)=>n+w.distanceKm,0)),
     reportedActualKm:round(comparable.reduce((n,w)=>n+w.feedback.actualKm,0))};
 }
 const round=n=>Math.round(n*10)/10;
-const isKey=w=>w&&w.type!=='Riposo'&&w.type!=='Lento';
-const anyRun=w=>w&&w.type!=='Riposo';
+const effectiveType=w=>w?.feedback?.status==='skipped'?'Riposo':w?.feedback?.actualType||w?.type;
+const isKey=w=>w&&effectiveType(w)!=='Riposo'&&effectiveType(w)!=='Lento';
+const anyRun=w=>w&&effectiveType(w)!=='Riposo';
 function localStreak(date,map){
   if(!anyRun(map.get(date)))return 0;
   let length=1;
@@ -75,41 +76,68 @@ function localStreak(date,map){
   for(let offset=-1;anyRun(map.get(shiftCalendarDate(date,offset)));offset--)length++;
   return length;
 }
+const logged=w=>Boolean(w?.completed||w?.feedback);
+const movable=w=>isCalendarRun(w)||(w?.type==='Riposo'&&logged(w));
 export function moveWorkoutIssue(plan,from,to,today,paused=false){
-  if(!plan||plan.inputSource!=='profile')return 'Lo spostamento è disponibile solo per i piani del nuovo coach.';
-  if(![from,to,today].every(validCalendarDate)||from===to||from<today||to<today)return 'Scegli una seduta non ancora svolta e una data non passata.';
+  if(!plan||!['profile','manual','independent'].includes(plan.inputSource))return 'Il piano non è disponibile.';
+  if(![from,to,today].every(validCalendarDate)||from===to)return 'Scegli una data diversa.';
+  const all=allWorkouts(plan),before=new Map(all.map(w=>[w.date,w]));
+  const a=before.get(from),b=before.get(to);
+  if(!a||!b||to<plan.startDate||to>plan.raceDate)return 'Scegli una data all’interno del piano.';
+  if(!movable(a)||b.type==='Gara'||a.type==='Gara')return 'Le gare e la data finale restano fisse.';
+  if(logged(b))return 'In quella data c’è già una seduta registrata: non verrà sovrascritta.';
+  if(logged(a)&&to>today)return 'Una seduta già registrata può essere spostata solo a oggi o nel passato.';
+  if(from>today&&to<=today&&b.type!=='Riposo')return 'Per anticipare una seduta a una data già trascorsa, scegli un giorno senza un altro allenamento.';
+  if(to>today&&b.type!=='Riposo'&&from<=today)return 'Per rinviare una seduta non svolta, scegli un giorno futuro di riposo.';
+  // A past correction documents reality; it is not permission to prescribe the same load again.
+  if(from<=today&&to<=today)return null;
   const review=reviewCoachPlan(plan,today);
-  if(paused||['pause','reduce','caution'].includes(review.mode)||plan.adaptation)return 'Rivaluta prima il recupero nel piano: lo spostamento non deve aggirare le indicazioni del coach.';
-  const week=plan.weeks.find(w=>w.workouts.some(x=>x.date===from));
-  const a=week?.workouts.find(w=>w.date===from),b=week?.workouts.find(w=>w.date===to);
-  if(!a||!b||!isCalendarRun(a)||b.type!=='Riposo'||a.completed||a.feedback||b.completed||b.feedback)
-    return 'Puoi spostare solo una corsa non svolta su un giorno di riposo della stessa settimana di piano.';
-  if(a.seasonLocked||b.seasonLocked)return 'Le sedute di scarico e recupero stagionale restano protette. Sposta solo allenamenti delle settimane ordinarie.';
-  if(to>=plan.raceDate||(plan.raceId&&to>=shiftCalendarDate(plan.raceDate,-1)))return 'Non modificare la data finale né il riposo prima della gara.';
-  const before=new Map(allWorkouts(plan).map(w=>[w.date,w]));
-  const after=new Map(before);
-  after.set(from,b);after.set(to,a);
-  // Check adjacent hard/long sessions, including those in a neighbouring week.
-  if(isKey(a)&&[-1,1].some(n=>isKey(after.get(shiftCalendarDate(to,n)))))return 'Lascia un giorno tra i lavori di qualità, i lunghi e la gara.';
-  // A move may not create a longer cluster of consecutive runs than existed
-  // around the original and new dates. It must not turn a 3-day runner into
-  // a sequence of three consecutive days (regardless of the requested days).
-  const oldMax=Math.max(localStreak(from,before),localStreak(shiftCalendarDate(to,-1),before),localStreak(shiftCalendarDate(to,1),before));
-  const newStreak=localStreak(to,after);
-  if(newStreak>Math.max(2,oldMax)||(Number(plan.goal?.coachProfile?.usualRuns)<=3&&newStreak>2))return 'Lo spostamento concentrerebbe troppe corse consecutive.';
+  const correctingPast=to<=today&&from>today;
+  if(correctingPast&&b.type==='Riposo'&&!logged(a))return null;
+  if(paused||review.mode==='pause')return 'Rivaluta prima il recupero; puoi comunque correggere le date delle sedute già svolte.';
+  const recoveryUntil=plan.adaptation?.reviewOn>=today?plan.adaptation.reviewOn:review.mode==='reduce'?shiftCalendarDate(today,7):null;
+  // Do not reintroduce a hard or unreduced session into an active recovery block.
+  if(recoveryUntil&&[[from,b,to],[to,a,from]].some(([d,w,original])=>d>today&&d<=recoveryUntil&&isCalendarRun(w)&&
+    (isKey(w)||original>recoveryUntil)))return 'Non introdurre nuovi lavori di qualità o sedute più impegnative nel periodo di recupero.';
+  if(review.mode==='caution'&&[[from,b],[to,a]].some(([d,w])=>d>today&&d<=shiftCalendarDate(today,2)&&isKey(w)))return 'Mantieni il recupero vicino alla seduta segnalata.';
+  if(a.seasonLocked||b.seasonLocked)return 'Le sedute di scarico e recupero stagionale restano protette.';
+  const protectedDay=d=>d>=plan.raceDate||(plan.raceId&&d>=shiftCalendarDate(plan.raceDate,-1))||all.some(w=>w.type==='Gara'&&Math.abs(ms(w.date)-ms(d))===DAY);
+  if(to>today&&protectedDay(to)||from>today&&b.type!=='Riposo'&&protectedDay(from))return 'Non modificare la data finale o il recupero vicino a una gara.';
+  const after=new Map(before);after.set(from,b);after.set(to,a);
+  // Check both sides of a swap, also across calendar weeks.
+  for(const d of [from,to].filter(x=>x>=today)){
+    if(isKey(after.get(d))&&[-1,1].some(n=>isKey(after.get(shiftCalendarDate(d,n)))))return 'Lascia un giorno tra i lavori di qualità, i lunghi e la gara.';
+    const oldMax=Math.max(localStreak(d,before),localStreak(shiftCalendarDate(d,-1),before),localStreak(shiftCalendarDate(d,1),before));
+    const newStreak=localStreak(d,after);
+    if(newStreak>Math.max(2,oldMax)||(Number(plan.goal?.coachProfile?.usualRuns)<=3&&newStreak>2))return 'Lo spostamento concentrerebbe troppe corse consecutive.';
+  }
+  // Across weeks allow a modest redistribution, not an abrupt stack of two weeks.
+  const sourceWeek=plan.weeks.find(w=>w.workouts.some(x=>x.date===from)),targetWeek=plan.weeks.find(w=>w.workouts.some(x=>x.date===to));
+  if(to>today&&sourceWeek!==targetWeek){
+    const planned=targetWeek.workouts.filter(isCalendarRun);
+    const next=targetWeek.workouts.map(w=>after.get(w.date)).filter(isCalendarRun);
+    const km=ws=>ws.reduce((n,w)=>n+(w.distanceKm||0),0);
+    if(next.length>Math.max(planned.length,(Number(plan.goal?.daysPerWeek)||3)+1)||km(next)>Math.max(km(planned)*1.5,km(planned)+3)+.01)return 'Il rinvio concentrerebbe troppo carico nella settimana. Scegli un’altra data.';
+  }
   return null;
 }
 export function calendarMoveTargets(plan,from,today,paused=false){
-  const week=plan?.weeks?.find(w=>w.workouts.some(x=>x.date===from));
-  return (week?.workouts||[]).filter(w=>!moveWorkoutIssue(plan,from,w.date,today,paused)).map(w=>w.date);
+  return allWorkouts(plan).filter(w=>!moveWorkoutIssue(plan,from,w.date,today,paused)).map(w=>w.date);
 }
 export function moveCalendarWorkout(plan,from,to,today,paused=false){
   const issue=moveWorkoutIssue(plan,from,to,today,paused);if(issue)throw new Error(issue);
   const a=workoutOn(plan,from),b=workoutOn(plan,to);
-  // Preserve date-slot IDs and labels; swap only future session content. No
-  // volume, completed workload, feedback, or race date is changed.
-  const swap=(slot,content)=>({...content,id:slot.id,date:slot.date,day:slot.day});
-  return {...plan,weeks:plan.weeks.map(week=>({...week,workouts:week.workouts.map(w=>w.date===from?swap(w,b):w.date===to?swap(w,a):w)}))};
+  // Date-slot IDs stay stable. Preserve recorded execution, even if the date was wrong.
+  const swap=(slot,{seasonLocked,...content})=>({
+    ...content,id:slot.id,date:slot.date,day:slot.day,
+    ...(content.feedback?{feedback:{...content.feedback,recordedOn:content.feedback.recordedOn<slot.date?today:content.feedback.recordedOn}}:{}),
+    ...(slot.seasonLocked?{seasonLocked:true}:{})
+  });
+  return {...plan,weeks:plan.weeks.map(week=>{
+    if(!week.workouts.some(w=>w.date===from||w.date===to))return week;
+    const workouts=week.workouts.map(w=>w.date===from?swap(w,b):w.date===to?swap(w,a):w);
+    return {...week,workouts,totalKm:round(workouts.reduce((n,w)=>n+(w.distanceKm||0),0))};
+  })};
 }
 export function toggleCalendarCompleted(plan,date,today){
   const w=workoutOn(plan,date);

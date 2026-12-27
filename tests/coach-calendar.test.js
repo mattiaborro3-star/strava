@@ -66,20 +66,36 @@ test('move within same week swaps only eligible date slots; no load or date/id c
  assert.equal(workoutOn(saved.races[0].plan,target).type,workoutOn(plan,origin).type);
  assert.deepEqual(saved.races[1].plan,cleanAccountState({races:[f.races[1]]}).races[0].plan);
 });
-test('move blocks past, completed, other week, race and unsafe adjacency / recovery',()=>{
- const plan=fixture().races[0].plan,origin=today,target=calendarMoveTargets(plan,origin,today)[0];
- assert.throws(()=>moveCalendarWorkout(plan,origin,target,dateAfter(1,today)),/non ancora svolta/);
- assert.throws(()=>moveCalendarWorkout(plan,origin,dateAfter(8,today),today),/stessa settimana/);
+test('retrospective moves keep recorded feedback, allow cross-week scheduling and never overwrite logs or races',()=>{
+ const plan=fixture().races[0].plan,origin=today,target=dateAfter(1,today),after=dateAfter(3,today);
+ const corrected=moveCalendarWorkout(plan,origin,target,after);
+ assert.equal(workoutOn(corrected,target).title,workoutOn(plan,origin).title);
+ assert.equal(workoutOn(corrected,origin).type,'Riposo');
+ const completed=recordCoachFeedback(plan,workoutOn(plan,origin).id,{status:'completed',recovery:'good',rpe:3,actualKm:7},today);
+ const moved=moveCalendarWorkout(completed,origin,target,after);
+ assert.equal(workoutOn(moved,target).feedback.actualKm,7);assert.equal(workoutOn(moved,target).completed,true);
+ assert.equal(workoutOn(moved,target).feedback.recordedOn,after);
+ assert.equal(workoutOn(moved,origin).feedback,undefined);
+ assert.throws(()=>moveCalendarWorkout(completed,origin,target,today),/registrata.*passato/);
+ const cross=dateAfter(10,today);
+ const updated=moveCalendarWorkout(plan,origin,cross,today);
+ assert.notDeepEqual(updated.weeks.map(w=>w.totalKm),plan.weeks.map(w=>w.totalKm));
+ assert.equal(updated.weeks.reduce((n,w)=>n+w.totalKm,0),plan.weeks.reduce((n,w)=>n+w.totalKm,0));
+ assert.equal(workoutOn(updated,cross).title,workoutOn(plan,origin).title);
+ assert.throws(()=>moveCalendarWorkout(plan,origin,plan.raceDate,plan.raceDate),/gare/);
  assert.throws(()=>moveCalendarWorkout(plan,origin,target,today,true),/recupero/);
- const day=workoutOn(plan,origin);
- const completed=recordCoachFeedback(plan,day.id,{status:'completed',recovery:'good',rpe:3,actualKm:day.distanceKm},today);
- assert.throws(()=>moveCalendarWorkout(completed,origin,target,today),/non svolta/);
- const fatigued=recordCoachFeedback(plan,day.id,{status:'partial',recovery:'poor',rpe:9,actualKm:1},today);
- assert.equal(calendarMoveTargets(fatigued,dateAfter(2,today),today).length,0);
- const adapted=proposeCoachAdaptation(fatigued,today).plan;
- assert.equal(calendarMoveTargets(adapted,dateAfter(2,today),dateAfter(10,today)).length,0);
+ const both=recordCoachFeedback(completed,workoutOn(plan,dateAfter(2,today)).id,{status:'completed',recovery:'good',rpe:3,actualKm:7},after);
+ assert.throws(()=>moveCalendarWorkout(both,origin,dateAfter(2,today),after),/già una seduta registrata/);
+ const swapped=moveCalendarWorkout(plan,origin,dateAfter(2,today),after);
+ assert.equal(workoutOn(swapped,origin).title,workoutOn(plan,dateAfter(2,today)).title);
+ assert.equal(workoutOn(swapped,dateAfter(2,today)).title,workoutOn(plan,origin).title);
  assert.ok(moveWorkoutIssue(plan,dateAfter(2,today),dateAfter(4,today),today)); // quality adjacent to long
  assert.equal(calendarMoveTargets(plan,plan.raceDate,today).length,0);
+ const stop=recordCoachFeedback(plan,workoutOn(plan,origin).id,{status:'partial',recovery:'stop',rpe:6,actualKm:3},today);
+ const stopMoved=moveCalendarWorkout(stop,origin,target,after,true);
+ assert.equal(workoutOn(stopMoved,target).feedback.recovery,'stop');
+ assert.equal(workoutOn(stopMoved,origin).feedback,undefined);
+ assert.throws(()=>moveCalendarWorkout(stopMoved,dateAfter(5,today),dateAfter(6,today),after,true),/recupero/);
 });
 test('calendar cannot mark future or feedback-based workouts completed directly',()=>{
  const plan=fixture().races[0].plan;
